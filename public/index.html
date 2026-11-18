@@ -914,13 +914,17 @@
     window.dispatchEvent(new Event("tl:lang"));
   });
   const EMOJI = { tram: "🚋", bus: "🚌", troll: "🚎", train: "🚆", county: "🚍", tartu: "🚌" };
-  const POLL_MS = 5000; // the feed is rewritten every ~10 s; asking more often only re-reads the same snapshot
+  // The city feed is rewritten every ~10 s and /api/vehicles is edge-cached for 10 s, so polling faster only
+  // re-reads the same snapshot while still counting as a CDN request (the Vercel plan bills those).
+  const POLL_MS = 10000;
+  // Timers that hit the network skip their turn while the app is in the background; nobody is looking.
+  const whenVisible = (fn) => () => { if (!document.hidden) fn(); };
   // Dead reckoning: a fix we receive is already `lead` seconds old on average (feed cadence + pipeline),
   // so each vehicle's target is drawn ahead of its fix along its heading and keeps rolling until the next
   // fix, slowing smoothly as it nears `maxAhead` so a stalled feed never sends buses off the road. The
   // marker then chases that target at a bounded speed instead of jumping or pausing.
   // The city feed never fills its speed column, so speed is estimated from consecutive fixes (trains report theirs).
-  const TUNE = { lead: 6, maxAhead: 150, snap: 2500, stopped: 20000, back: 4000, catchup: 1.6, creep: 0.4, fps: 25 };
+  const TUNE = { lead: 8, maxAhead: 150, snap: 2500, stopped: 20000, back: 4000, catchup: 1.6, creep: 0.4, fps: 25 };
   { const q = new URLSearchParams(location.search); for (const k of Object.keys(TUNE)) if (q.has(k)) TUNE[k] = Number(q.get(k)); }
   const STOP_REFRESH_MS = 15000;
 
@@ -1036,7 +1040,7 @@
     } catch {}
   }
   loadWeather();
-  setInterval(loadWeather, 10 * 60 * 1000);
+  setInterval(whenVisible(loadWeather), 10 * 60 * 1000);
   map.on("moveend", () => { if ((map.getCenter().lat < 58.7 ? "tartu" : "tallinn") !== wxCity) loadWeather(); });
 
   // ---------- State ----------
@@ -1492,6 +1496,7 @@
   // ---------- Polling ----------
   let failures = 0;
   async function poll() {
+    polling = true; pollTimer = null;
     try {
       const r = await fetch("/api/vehicles", { cache: "no-store" });
       if (!r.ok) throw new Error(r.status);
@@ -1503,10 +1508,20 @@
       failures++;
       if (failures >= 2) { $("#live").classList.add("stale"); $("#liveText").textContent = t("offline"); }
     } finally {
-      setTimeout(poll, POLL_MS);
+      polling = false;
+      if (document.hidden) pollPaused = true; // resumes on visibilitychange
+      else pollTimer = setTimeout(poll, POLL_MS);
     }
   }
+  let pollTimer = null, pollPaused = false, polling = false;
   poll();
+  // Back in the foreground: fetch at once instead of waiting a full interval, and refresh open boards.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; pollPaused = true; } return; }
+    if (pollPaused && !polling) { pollPaused = false; poll(); } // a poll still in flight reschedules itself
+    if (curStop) refreshStop();
+    if (air.timer) loadAirport();
+  });
   setInterval(() => {
     if (!lastAt) return;
     const s = Math.max(0, Math.round((Date.now() - lastAt) / 1000));
@@ -1928,7 +1943,7 @@
     planeEl.classList.add("on");
     air.scrolled = false;
     renderAirport(); loadAirport(); fitSheet();
-    clearInterval(air.timer); air.timer = setInterval(loadAirport, 60000);
+    clearInterval(air.timer); air.timer = setInterval(whenVisible(loadAirport), 60000);
   }
   function closeAirport() {
     if (!$("#airport").classList.contains("on")) return;
@@ -2004,7 +2019,7 @@
     openAlerts({ type: b.dataset.alertType, line: b.dataset.alertLine });
   }, true);
   loadAlerts();
-  setInterval(loadAlerts, 5 * 60000);
+  setInterval(whenVisible(loadAlerts), 5 * 60000);
 
   // ---------- Line browser: a line's route on the map, its stops in order, its vehicles between them ----------
   let lineView = null; // { type, line, dirs: [{ headsign, path, cum, stops:[{...,d}] }], cur, timer }
@@ -2492,7 +2507,7 @@
       map.getSource("stop-sel").setData({ type: "FeatureCollection", features: [{ type: "Feature", properties: { label: "" }, geometry: { type: "Point", coordinates: [s.lon, s.lat] } }] });
       syncStopFav();
       refreshStop();
-      stopTimer = setInterval(refreshStop, 30000);
+      stopTimer = setInterval(whenVisible(refreshStop), 30000);
       return;
     }
     const g = groupFor(s);
@@ -2508,7 +2523,7 @@
     syncStopFav();
     clearInterval(stopTimer);
     refreshStop();
-    stopTimer = setInterval(refreshStop, STOP_REFRESH_MS);
+    stopTimer = setInterval(whenVisible(refreshStop), STOP_REFRESH_MS);
   }
   function closeStop() {
     curStop = null; lastStopData = null; clearInterval(stopTimer);
@@ -2872,7 +2887,7 @@
     $("#routes").classList.add("on"); document.body.classList.add("routes-open"); fitSheet();
     closeSearch();
     renderRoutes();
-    clearInterval(routesTimer); routesTimer = setInterval(renderRoutes, 30000);
+    clearInterval(routesTimer); routesTimer = setInterval(whenVisible(renderRoutes), 30000);
   }
   function closeRoutes() {
     $("#routes").classList.remove("on", "tall"); document.body.classList.remove("routes-open"); fitSheet();
