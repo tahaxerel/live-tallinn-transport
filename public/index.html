@@ -126,6 +126,7 @@
     top: 16px; left: 16px; width: 360px; padding: 8px; gap: 0; border-radius: 26px;
   }
   #top > .grab { display: none; }
+  #credit { display: none; }
   .searchrow { display: flex; align-items: center; gap: 8px; flex: none; }
   .search { position: relative; flex: 1; min-width: 0; }
   .search .ico { position: absolute; left: 14px; top: 50%; width: 18px; height: 18px; transform: translateY(-50%); fill: none; stroke: var(--muted); stroke-width: 2.4; stroke-linecap: round; pointer-events: none; }
@@ -363,6 +364,12 @@
   @media (max-width: 719px) {
     #side { left: 0; right: 0; bottom: 0; max-height: 100vh; gap: 0; }
     .maplibregl-ctrl-attrib.maplibregl-compact { border-radius: 999px; margin: 0 6px 6px 0 !important; }
+    /* Phones: the map credits are one hairline of text under the search bar (the (i) control would sit
+       behind the bar, so it is hidden). OSM's guidelines want the credit visible without a tap. */
+    .maplibregl-ctrl-bottom-left .maplibregl-ctrl-attrib { display: none; }
+    #credit { display: block; position: fixed; left: 0; right: 0; bottom: calc(1px + env(safe-area-inset-bottom)); z-index: 999; text-align: center; font-size: 8.5px; line-height: 10px; font-weight: 600; letter-spacing: .02em; color: var(--muted); text-shadow: 0 0 3px var(--bg), 0 0 2px var(--bg); pointer-events: none; }
+    #credit a { color: inherit; text-decoration: none; pointer-events: auto; }
+    body:has(#top.search-open) #credit, body:has(#side > .panel.on) #credit, body.dir-open #credit { display: none; }
     #side > .panel { border-radius: 24px 24px 0 0; border-bottom: none; padding-bottom: env(safe-area-inset-bottom); transition: max-height .25s ease, transform .22s ease; }
     #side > .panel.dragging { transition: none; }
     /* iOS zooms into any field under 16px; keep phones at 16px and desktops compact. */
@@ -679,6 +686,7 @@
     </div>
   </div>
 </section>
+<div id="credit">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · <a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> · <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a></div>
 
 <div id="topleft">
   <div id="wx" class="glass" hidden><span id="wxIcon"></span><b id="wxTemp"></b></div>
