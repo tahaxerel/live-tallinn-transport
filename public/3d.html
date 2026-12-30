@@ -1,0 +1,1796 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Tallinn Live 3D (prototype)</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/5.6.0/maplibre-gl.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/maplibre-gl/5.6.0/maplibre-gl.min.js"></script>
+<style>
+  /* Prototype of the 3D city: real aerial photo underneath, real building shapes on top. Not linked from
+     the main app yet. Data: Maa- ja Ruumiamet (orthophoto + LOD2 buildings, see scripts/3d/build-tiles.mjs). */
+  html, body { margin: 0; height: 100%; background: #0b0f17; font-family: -apple-system, "Segoe UI", Roboto, sans-serif; }
+  #map { position: absolute; inset: 0; }
+  .bar { position: absolute; top: calc(12px + env(safe-area-inset-top)); left: 12px; display: flex; gap: 6px; z-index: 2; }
+  .bar button { font: inherit; font-size: 13px; font-weight: 700; color: #e9edf5; background: rgba(18, 22, 32, 0.82); border: 1px solid rgba(255,255,255,0.12); border-radius: 999px; padding: 8px 13px; cursor: pointer; backdrop-filter: blur(10px); }
+  .bar button.on { background: #e9edf5; color: #111; }
+  #status { position: absolute; bottom: 8px; left: 10px; z-index: 2; font-size: 10px; color: rgba(233,237,245,0.75); text-shadow: 0 0 3px #000; pointer-events: none; }
+  .maplibregl-ctrl-attrib { font-size: 10px; }
+  /* ---------- ride-along panel: one scrolling card on the left (bottom sheet on phones) ---------- */
+  #ride, #fly { --lc: #5fd6ae; position: absolute; z-index: 3; top: calc(56px + env(safe-area-inset-top)); left: 12px; width: 352px; max-height: calc(100% - 72px); display: none;
+    color: #e9edf5; background: rgba(15, 18, 26, 0.92); border: 1px solid rgba(255,255,255,0.09); border-radius: 20px; backdrop-filter: blur(16px);
+    overflow-y: auto; overscroll-behavior: contain; box-shadow: 0 14px 44px rgba(0,0,0,0.5); scrollbar-width: thin; }
+  #ride.on, #fly.on { display: block; }
+  #ride.hidden, #fly.hidden { display: none; }
+  #ride .x, #fly .x { position: absolute; top: 12px; right: 12px; z-index: 2; width: 32px; height: 32px; border-radius: 50%; border: none; background: rgba(255,255,255,0.1); color: #e9edf5; font-size: 15px; cursor: pointer; }
+  #ride .hero, #fly .hero { position: relative; height: 118px; background: radial-gradient(120% 90% at 50% 100%, color-mix(in srgb, var(--lc) 22%, transparent), transparent 70%); }
+  #ride .hero canvas, #fly .hero canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #ride .sec, #fly .sec { padding: 0 16px; }
+  #ride .kind, #fly .kind { display: flex; align-items: center; gap: 8px; font-size: 13px; color: rgba(233,237,245,0.72); font-weight: 600; }
+  #ride .badge, #fly .badge { display: inline-block; min-width: 26px; padding: 3px 8px; border-radius: 8px; font-weight: 900; font-size: 13.5px; color: #0f1218; text-align: center; background: var(--lc); }
+  #ride h2, #fly h2 { margin: 9px 0 3px; font-size: 22px; font-weight: 800; letter-spacing: -0.015em; }
+  #ride .next, #fly .next { font-size: 13.5px; color: rgba(233,237,245,0.72); }
+  #ride .prog, #fly .prog { position: relative; height: 24px; margin: 14px 0 3px; }
+  #ride .prog .line, #fly .prog .line { position: absolute; left: 0; right: 0; top: 11px; height: 2px; background: rgba(255,255,255,0.16); }
+  #ride .prog .done, #fly .prog .done { position: absolute; left: 0; top: 11px; height: 2px; background: var(--lc); }
+  #ride .prog .tick, #fly .prog .tick { position: absolute; top: 6px; width: 1.5px; height: 12px; background: rgba(255,255,255,0.32); }
+  #ride .prog .tick.past, #fly .prog .tick.past { background: color-mix(in srgb, var(--lc) 75%, white); }
+  #ride .prog .dot, #fly .prog .dot { position: absolute; top: 3px; width: 18px; height: 18px; margin-left: -9px; border-radius: 50%; background: var(--lc); border: 3px solid #fff; box-sizing: border-box; box-shadow: 0 0 0 4px color-mix(in srgb, var(--lc) 35%, transparent); transition: left 1s linear; }
+  #ride .ends, #fly .ends { display: flex; justify-content: space-between; font-size: 11.5px; color: rgba(233,237,245,0.6); gap: 10px; }
+  #ride .ends span, #fly .ends span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 50%; }
+  #ride .stats, #fly .stats { display: grid; grid-template-columns: repeat(3, 1fr); margin: 14px 0 2px; }
+  #ride .stats div, #fly .stats div { padding-right: 8px; }
+  #ride .stats div + div, #fly .stats div + div { border-left: 1px solid rgba(255,255,255,0.1); padding-left: 12px; }
+  #ride .stats b, #fly .stats b { display: block; font-size: 19px; font-weight: 800; font-variant-numeric: tabular-nums; }
+  #ride .stats small, #fly .stats small { font-size: 11.5px; color: rgba(233,237,245,0.6); }
+  #ride .ok, #fly .ok { color: #5fd6ae; } #ride .late, #fly .late { color: #ff9a76; } #ride .early, #fly .early { color: #8cbcff; }
+  #ride .acts, #fly .acts { display: flex; gap: 6px; margin-top: 12px; }
+  #ride .acts button, #ride .views button, #ride .more, #fly .acts button, #fly .views button, #fly .more { font: inherit; color: #e9edf5; background: rgba(255,255,255,0.08); border: none; border-radius: 12px; cursor: pointer; }
+  #ride .acts .stop, #fly .acts .stop { flex: 1; padding: 11px; font-weight: 700; font-size: 14px; }
+  #ride .acts .ic, #fly .acts .ic { width: 46px; font-size: 16px; }
+  #ride .views, #fly .views { display: grid; grid-template-columns: repeat(6, 1fr); gap: 3px; margin: 8px 0 6px; }
+  #ride .views button, #fly .views button { padding: 8px 0; font-size: 12px; font-weight: 700; background: transparent; color: rgba(233,237,245,0.62); border-radius: 10px; }
+  #ride .views button.on, #fly .views button.on { background: rgba(255,255,255,0.13); color: #fff; }
+  #ride .stopsHead, #fly .stopsHead { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid rgba(255,255,255,0.08); margin-top: 4px; padding: 12px 16px 6px; }
+  #ride .stopsHead h3, #fly .stopsHead h3 { margin: 0; font-size: 15px; font-weight: 800; }
+  #ride .more, #fly .more { padding: 7px 12px; font-size: 12.5px; font-weight: 700; }
+  #ride details, #fly details { margin: 6px 16px; }
+  #ride details > summary, #fly details > summary { list-style: none; cursor: pointer; font-size: 13px; font-weight: 700; color: rgba(233,237,245,0.75); padding: 6px 0; }
+  #ride details > summary::-webkit-details-marker, #fly details > summary::-webkit-details-marker { display: none; }
+  #ride details > summary::before, #fly details > summary::before { content: "▸"; display: inline-block; width: 14px; transition: transform .15s; }
+  #ride details[open] > summary::before, #fly details[open] > summary::before { transform: rotate(90deg); }
+  #ride .msgs, #fly .msgs { background: rgba(255,255,255,0.05); border-radius: 12px; padding: 4px 12px; margin: 6px 16px; }
+  #ride .msg, #fly .msg { font-size: 12.5px; line-height: 1.45; color: rgba(233,237,245,0.8); padding: 8px 0; border-top: 1px solid rgba(255,255,255,0.07); }
+  #ride .msg:first-child, #fly .msg:first-child { border-top: none; }
+  #ride .msg b, #fly .msg b { display: block; color: #fff; margin-bottom: 2px; }
+  #ride .msg a, #fly .msg a { color: var(--lc); }
+  /* timeline: time · a dot on a line in the line's colour · stop name (and the expected time when off schedule) */
+  #ride .tl { padding: 2px 16px 6px; }
+  #ride .st, #fly .st { display: grid; grid-template-columns: 48px 22px 1fr; min-height: 44px; font-size: 14px; position: relative; }
+  #ride .st time, #fly .st time { font-variant-numeric: tabular-nums; color: rgba(233,237,245,0.85); font-size: 13px; padding-top: 1px; }
+  #ride .st .rail, #fly .st .rail { position: relative; }
+  #ride .st .rail::before, #fly .st .rail::before { content: ""; position: absolute; left: 50%; top: 0; bottom: 0; width: 3px; margin-left: -1.5px; background: var(--lc); }
+  #ride .st:first-child .rail::before, #fly .st:first-child .rail::before { top: 9px; }
+  #ride .st:last-child .rail::before, #fly .st:last-child .rail::before { bottom: auto; height: 9px; }
+  #ride .st .rail i, #fly .st .rail i { position: absolute; left: 50%; top: 2px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; border: 3px solid var(--lc); background: #11141c; box-sizing: border-box; }
+  #ride .st.cur .rail i, #fly .st.cur .rail i { background: var(--lc); box-shadow: 0 0 0 4px color-mix(in srgb, var(--lc) 30%, transparent); }
+  #ride .st.past, #fly .st.past { opacity: 0.45; }
+  #ride .st.past .rail::before, #fly .st.past .rail::before { background: rgba(255,255,255,0.35); }
+  #ride .st.past .rail i, #fly .st.past .rail i { border-color: rgba(255,255,255,0.5); }
+  #ride .st .nm, #fly .st .nm { padding-left: 6px; padding-bottom: 10px; }
+  #ride .st .nm small, #fly .st .nm small { display: block; font-size: 12px; color: rgba(233,237,245,0.55); margin-top: 1px; }
+  #ride .st .nm small.late, #fly .st .nm small.late { color: #ff9a76; } #ride .st .nm small.early, #fly .st .nm small.early { color: #8cbcff; }
+  #ride .st.cur .nm, #fly .st.cur .nm { font-weight: 800; }
+  #ride .card, #fly .card { margin: 6px 12px 14px; padding: 14px; border-radius: 14px; background: rgba(255,255,255,0.06); }
+  #ride .card h4, #fly .card h4 { margin: 0 0 2px; font-size: 16px; font-weight: 800; }
+  #ride .card .sub, #fly .card .sub { font-size: 12.5px; color: rgba(233,237,245,0.6); }
+  #ride .card dl, #fly .card dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; margin: 10px 0 0; font-size: 13px; }
+  #ride .card dt, #fly .card dt { color: rgba(233,237,245,0.6); } #ride .card dd, #fly .card dd { margin: 0; font-weight: 600; text-align: right; }
+  #ride .card p, #fly .card p { margin: 10px 0 0; font-size: 11.5px; line-height: 1.45; color: rgba(233,237,245,0.5); }
+  #rideShow { position: absolute; z-index: 3; left: 12px; top: calc(56px + env(safe-area-inset-top)); display: none; font: inherit; font-size: 13px; font-weight: 700; color: #e9edf5;
+    background: rgba(15,18,26,0.9); border: 1px solid rgba(255,255,255,0.12); border-radius: 999px; padding: 9px 14px; cursor: pointer; backdrop-filter: blur(10px); }
+  #rideShow.on { display: block; }
+  #hint { position: absolute; z-index: 2; left: 50%; bottom: 28px; transform: translateX(-50%); font-size: 12.5px; font-weight: 700; color: #e9edf5; background: rgba(16,19,27,0.82); padding: 8px 14px; border-radius: 999px; pointer-events: none; transition: opacity .4s; }
+  @media (max-width: 640px) {
+    #ride, #fly { top: auto; bottom: 0; left: 0; right: 0; width: auto; max-height: 55vh; border-radius: 20px 20px 0 0; padding-bottom: env(safe-area-inset-bottom); }
+    #ride .hero, #fly .hero { height: 92px; }
+    #rideShow { top: auto; bottom: calc(70px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); }
+    #hint { bottom: calc(20px + env(safe-area-inset-bottom)); }
+  }
+  .planePop .maplibregl-popup-content { background: #141a24; color: #e8edf5; border-radius: 12px; padding: 10px 28px 10px 12px; font: 13px/1.5 system-ui, sans-serif; box-shadow: 0 6px 24px rgba(0,0,0,.45); }
+  .planePop .maplibregl-popup-content b { display: block; font-size: 15px; margin-bottom: 4px; }
+  .planePop .maplibregl-popup-content span { color: #8d98ab; display: inline-block; width: 92px; }
+  .planePop .maplibregl-popup-close-button { color: #8d98ab; font-size: 18px; right: 4px; top: 2px; }
+  .planePop .maplibregl-popup-tip { border-top-color: #141a24; border-bottom-color: #141a24; }
+  #fly { --lc: #9be06f; }
+  #fly .hero { height: 128px; }
+  #fly .stats b small { font-size: 13px; color: inherit; font-weight: 700; }
+  #fly .views { grid-template-columns: repeat(5, 1fr); }
+  #fly .rows { margin: 4px 16px 10px; font-size: 13.5px; }
+  #fly .rows div { display: flex; justify-content: space-between; gap: 16px; padding: 9px 0; border-top: 1px solid rgba(255,255,255,0.06); }
+  #fly .rows span { color: rgba(233,237,245,0.6); white-space: nowrap; } #fly .rows b { text-align: right; font-weight: 600; }
+  #fly .note { margin: 0 16px 16px; font-size: 11.5px; line-height: 1.45; color: rgba(233,237,245,0.45); }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="bar">
+  <button id="night" class="on">🌙 Night</button>
+  <button id="tilt">3D</button>
+</div>
+<div id="status">loading…</div>
+<div id="hint">Tap a bus, tram or train to ride along</div>
+<div id="ride">
+  <button class="x" id="rideClose" title="Stop following">✕</button>
+  <div class="hero"><canvas id="rHero"></canvas></div>
+  <div class="sec">
+    <div class="kind"><span class="badge" id="rBadge"></span><span id="rKind"></span></div>
+    <h2 id="rDest"></h2>
+    <div class="next" id="rNext"></div>
+    <div class="prog" id="rProg"><div class="line"></div><div class="done" id="rDone"></div><div class="dot" id="rDot"></div></div>
+    <div class="ends"><span id="rFrom"></span><span id="rTo"></span></div>
+    <div class="stats">
+      <div><b id="rSpeed">–</b><small>Speed</small></div>
+      <div><b id="rNextT">–</b><small>Next stop</small></div>
+      <div><b id="rStatus">–</b><small>Timetable</small></div>
+    </div>
+    <div class="acts">
+      <button class="stop" id="rideStop">Stop following</button>
+      <button class="ic" id="rideShare" title="Copy link to this ride">⤴︎</button>
+      <button class="ic" id="rideHide" title="Hide the panel and just watch">⛶</button>
+    </div>
+    <div class="views" id="rViews">
+      <button data-v="behind" class="on">Behind</button><button data-v="side">Side</button><button data-v="front">Front</button>
+      <button data-v="above">Above</button><button data-v="circle">Circle</button><button data-v="cab">Cab</button>
+    </div>
+  </div>
+  <div class="stopsHead"><h3>Stops</h3><button class="more" id="rMore">Show more</button></div>
+  <details id="rMsgsBox" hidden><summary id="rMsgsSum"></summary><div class="msgs" id="rMsgs"></div></details>
+  <details id="rEarlierBox" hidden><summary id="rEarlier"></summary><div class="tl" id="rPast"></div></details>
+  <div class="tl" id="rStops"></div>
+  <div class="card" id="rCard"></div>
+</div>
+<button id="rideShow"></button>
+<div id="fly">
+  <button class="x" id="flyClose" title="Stop following">✕</button>
+  <div class="hero"><canvas id="fHero"></canvas></div>
+  <div class="sec">
+    <div class="kind"><span class="badge" id="fBadge"></span><span id="fKind"></span></div>
+    <h2 id="fTitle"></h2>
+    <div class="prog" id="fProg"><div class="line"></div><div class="done" id="fDone"></div><div class="dot" id="fDot"></div></div>
+    <div class="ends"><span id="fFrom"></span><span id="fTo"></span></div>
+    <div class="stats">
+      <div><b id="fAlt">–</b><small>Altitude</small></div>
+      <div><b id="fSpd">–</b><small>Speed</small></div>
+      <div><b id="fHdg">–</b><small>Heading</small></div>
+    </div>
+    <div class="acts">
+      <button class="stop" id="flyStop">Stop following</button>
+      <button class="ic" id="flyShare" title="Copy link to this flight">⤴︎</button>
+    </div>
+    <div class="views" id="fViews">
+      <button data-v="behind" class="on">Behind</button><button data-v="side">Side</button><button data-v="front">Front</button>
+      <button data-v="above">Above</button><button data-v="circle">Circle</button>
+    </div>
+  </div>
+  <div class="card" id="fCard"></div>
+  <div class="rows" id="fRows"></div>
+  <p class="note">Position from ADS-B receivers (adsb.lol). The route is looked up by flight number (adsbdb) and can occasionally be wrong.</p>
+</div>
+<script>
+  const ORTHO = "https://tiles.maaamet.ee/tm/tms/1.0.0/foto@GMC/{z}/{x}/{y}.jpg";
+  const map = new maplibregl.Map({
+    container: "map",
+    style: {
+      version: 8,
+      glyphs: "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
+      sources: {
+        ortho: { type: "raster", tiles: [ORTHO], scheme: "tms", tileSize: 256, maxzoom: 18,
+          attribution: "Ortofoto · Hoonete 3D ruumiandmed: Maa- ja Ruumiamet 2026" },
+        omt: { type: "vector", url: "https://tiles.openfreemap.org/planet",
+          attribution: '<a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> · <a href="https://www.openmaptiles.org/" target="_blank">© OpenMapTiles</a> · <a href="https://www.openstreetmap.org/copyright" target="_blank">© OpenStreetMap</a>' },
+        veh: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
+        route: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
+        routes: { type: "geojson", data: { type: "FeatureCollection", features: [] }, tolerance: 0.6 },
+        planes: { type: "geojson", data: { type: "FeatureCollection", features: [] }, attribution: '<a href="https://adsb.lol" target="_blank">adsb.lol</a> (ODbL)' },
+        planeLines: { type: "geojson", data: { type: "FeatureCollection", features: [] } },
+      },
+      layers: [
+        { id: "bg", type: "background", paint: { "background-color": "#0b0f17" } },
+        { id: "ortho", type: "raster", source: "ortho", paint: { "raster-fade-duration": 0 } },
+        // ---- night: the city lit up. Water goes deep blue, built-up areas glow, roads shine like lit streets ----
+        { id: "n-water", type: "fill", source: "omt", "source-layer": "water", paint: { "fill-color": "#0c1a30", "fill-opacity": 0 } },
+        { id: "n-town", type: "fill", source: "omt", "source-layer": "landuse", filter: ["in", ["get", "class"], ["literal", ["residential", "commercial", "retail", "industrial", "neighbourhood", "suburb", "quarter"]]],
+          paint: { "fill-color": "#ffb04a", "fill-opacity": 0 } },
+        { id: "n-road-glow", type: "line", source: "omt", "source-layer": "transportation",
+          filter: ["in", ["get", "class"], ["literal", ["motorway", "trunk", "primary", "secondary", "tertiary", "minor", "service"]]],
+          layout: { "line-cap": "round", "line-join": "round" },
+          paint: { "line-color": "#ffae4d", "line-opacity": 0, "line-blur": ["interpolate", ["linear"], ["zoom"], 8, 2, 16, 10],
+            "line-width": ["interpolate", ["exponential", 1.6], ["zoom"], 6, ["match", ["get", "class"], ["motorway", "trunk"], 2.2, "primary", 1.4, 0.4],
+              12, ["match", ["get", "class"], ["motorway", "trunk"], 5, ["primary", "secondary"], 3.5, "tertiary", 2.5, 1.2],
+              17, ["match", ["get", "class"], ["motorway", "trunk", "primary"], 34, ["secondary", "tertiary"], 26, "minor", 18, 9]] } },
+        { id: "n-road", type: "line", source: "omt", "source-layer": "transportation",
+          filter: ["in", ["get", "class"], ["literal", ["motorway", "trunk", "primary", "secondary", "tertiary", "minor", "service"]]],
+          layout: { "line-cap": "round", "line-join": "round" },
+          paint: { "line-color": "#ffc46b", "line-opacity": 0,
+            "line-width": ["interpolate", ["exponential", 1.6], ["zoom"], 6, ["match", ["get", "class"], ["motorway", "trunk"], 1.4, "primary", 0.9, 0.3],
+              12, ["match", ["get", "class"], ["motorway", "trunk"], 2.4, ["primary", "secondary"], 1.7, 0.8], 17, ["match", ["get", "class"], ["motorway", "trunk", "primary"], 5, 2.5]] } },
+        // street lamps along every street (OSM maps few lamps in the old town): a warm dot every few dozen metres
+        { id: "n-lamps", type: "symbol", source: "omt", "source-layer": "transportation", minzoom: 14.5,
+          filter: ["in", ["get", "class"], ["literal", ["primary", "secondary", "tertiary", "minor", "service", "path"]]],
+          layout: { "symbol-placement": "line", "symbol-spacing": ["interpolate", ["linear"], ["zoom"], 15, 26, 18, 90], "icon-image": "lamp-glow",
+            "icon-size": ["interpolate", ["linear"], ["zoom"], 14.5, 0.35, 16, 0.6, 18, 1.1], "icon-allow-overlap": true, "icon-ignore-placement": true,
+            "icon-pitch-alignment": "map", "icon-rotation-alignment": "map" },
+          paint: { "icon-opacity": 0 } },
+        // ---- public transport routes (from the timetable data): glow underneath, bright core on top ----
+        { id: "routes-glow", type: "line", source: "routes", layout: { "line-cap": "round", "line-join": "round", "line-sort-key": ["get", "rank"] },
+          paint: { "line-color": ["get", "color"], "line-opacity": 0, "line-blur": ["interpolate", ["linear"], ["zoom"], 6, 3, 15, 8], "line-width": ["interpolate", ["linear"], ["zoom"], 6, ["*", 3, ["get", "w"]], 12, ["*", 4.5, ["get", "w"]], 16, ["*", 9, ["get", "w"]]] } },
+        { id: "routes", type: "line", source: "routes", layout: { "line-cap": "round", "line-join": "round", "line-sort-key": ["get", "rank"] },
+          paint: { "line-color": ["get", "color"], "line-opacity": 0, "line-width": ["interpolate", ["linear"], ["zoom"], 6, ["*", 0.8, ["get", "w"]], 12, ["*", 1.4, ["get", "w"]], 16, ["*", 2.4, ["get", "w"]]] } },
+        // the followed vehicle's route: bright ahead, faint behind
+        { id: "route-glow", type: "line", source: "route", filter: ["==", ["get", "part"], "ahead"], layout: { "line-cap": "round", "line-join": "round" },
+          paint: { "line-color": "#ffd23f", "line-opacity": 0.45, "line-width": ["interpolate", ["exponential", 2], ["zoom"], 14, 10, 20, 60], "line-blur": ["interpolate", ["exponential", 2], ["zoom"], 14, 6, 20, 36] } },
+        { id: "route-done", type: "line", source: "route", filter: ["==", ["get", "part"], "done"], layout: { "line-cap": "round", "line-join": "round" },
+          paint: { "line-color": "#ffd23f", "line-opacity": 0.35, "line-width": ["interpolate", ["exponential", 2], ["zoom"], 14, 2, 20, 14] } },
+        { id: "route-ahead", type: "line", source: "route", filter: ["==", ["get", "part"], "ahead"], layout: { "line-cap": "round", "line-join": "round" },
+          paint: { "line-color": "#ffd23f", "line-opacity": 0.95, "line-width": ["interpolate", ["exponential", 2], ["zoom"], 14, 3, 20, 20], "line-blur": 0.5 } },
+        // Street names lie on the ground along the street, like painted text
+        { id: "street-names", type: "symbol", source: "omt", "source-layer": "transportation_name", minzoom: 14,
+          filter: ["in", ["get", "class"], ["literal", ["motorway", "trunk", "primary", "secondary", "tertiary", "minor", "service", "path", "pedestrian"]]],
+          layout: { "symbol-placement": "line", "text-field": ["coalesce", ["get", "name:et"], ["get", "name"]], "text-font": ["Noto Sans Bold"],
+            "text-size": ["interpolate", ["linear"], ["zoom"], 14, 10, 18, 15], "text-pitch-alignment": "map", "text-rotation-alignment": "map",
+            "text-letter-spacing": 0.08, "text-transform": "uppercase", "symbol-spacing": 320, "text-max-angle": 30 },
+          paint: { "text-color": "rgba(235,240,250,0.82)", "text-halo-color": "rgba(10,14,22,0.75)", "text-halo-width": 1.2 } },
+        // City, district and neighbourhood names
+        { id: "places", type: "symbol", source: "omt", "source-layer": "place",
+          filter: ["any", ["in", ["get", "class"], ["literal", ["city", "town"]]], ["all", ["==", ["get", "class"], "village"], [">=", ["zoom"], 10]],
+            ["all", ["in", ["get", "class"], ["literal", ["suburb", "quarter"]]], [">=", ["zoom"], 11.5]], ["all", ["==", ["get", "class"], "neighbourhood"], [">=", ["zoom"], 13.5], ["<", ["zoom"], 16]]],
+          layout: { "text-field": ["coalesce", ["get", "name:et"], ["get", "name"]], "text-font": ["Noto Sans Bold"],
+            "text-size": ["interpolate", ["linear"], ["zoom"], 6, ["match", ["get", "class"], "city", 13, "town", 11, 11], 12, ["match", ["get", "class"], "city", 20, "town", 15, ["suburb", "quarter"], 13, 11.5]],
+            "text-padding": 6, "symbol-sort-key": ["match", ["get", "class"], "city", 0, "town", 1, 2] },
+          paint: { "text-color": "#f2f4f8", "text-halo-color": "rgba(8,12,20,0.85)", "text-halo-width": 1.4 } },
+        // Far out, every live vehicle is a glowing dot; they fade out where the 3D models take over
+        { id: "veh-glow", type: "circle", source: "veh", maxzoom: 16.5,
+          paint: { "circle-color": ["get", "color"], "circle-blur": 1, "circle-radius": ["interpolate", ["linear"], ["zoom"], 6, 6, 12, 9, 15, 12],
+            "circle-opacity": ["interpolate", ["linear"], ["zoom"], 6, 0.5, 14.5, 0.45, 16, 0], "circle-pitch-alignment": "map" } },
+        { id: "veh-dots", type: "circle", source: "veh", maxzoom: 16.5,
+          paint: { "circle-color": ["get", "color"], "circle-radius": ["interpolate", ["linear"], ["zoom"], 6, 2, 12, 3.2, 15, 4.5],
+            "circle-stroke-color": "rgba(255,255,255,0.85)", "circle-stroke-width": ["interpolate", ["linear"], ["zoom"], 10, 0, 13, 1],
+            "circle-opacity": ["interpolate", ["linear"], ["zoom"], 14.5, 1, 16, 0], "circle-stroke-opacity": ["interpolate", ["linear"], ["zoom"], 14.5, 1, 16, 0] } },
+        // Aircraft, only in the far view: trail, a thin stem down to the ground, a shadow, the plane at its height
+        { id: "plane-trail", type: "line", source: "planeLines", maxzoom: 12, filter: ["==", ["get", "k"], "trail"], layout: { "line-cap": "round" },
+          paint: { "line-color": ["case", ["get", "sel"], "#9be06f", "#bfe3ff"], "line-width": ["case", ["get", "sel"], 3, 1.4],
+            "line-opacity": ["interpolate", ["linear"], ["zoom"], 11, ["case", ["get", "sel"], 0.95, 0.55], 12, 0] } },
+        { id: "plane-stem", type: "line", source: "planeLines", maxzoom: 12, filter: ["==", ["get", "k"], "stem"],
+          paint: { "line-color": "#ffffff", "line-width": 0.8, "line-opacity": ["interpolate", ["linear"], ["zoom"], 11, 0.35, 12, 0] } },
+        { id: "plane-shadow", type: "circle", source: "planeLines", maxzoom: 12, filter: ["==", ["get", "k"], "ground"],
+          paint: { "circle-color": "#000", "circle-radius": 2.5, "circle-blur": 0.6, "circle-opacity": ["interpolate", ["linear"], ["zoom"], 11, 0.5, 12, 0] } },
+        { id: "planes", type: "symbol", source: "planes", maxzoom: 12,
+          layout: { "icon-image": "plane", "icon-size": ["interpolate", ["linear"], ["zoom"], 6, 0.9, 11, 1.2], "icon-rotate": ["get", "rot"],
+            "icon-rotation-alignment": "map", "icon-allow-overlap": true, "icon-ignore-placement": true,
+            "text-field": ["step", ["zoom"], "", 7, ["get", "call"]], "text-font": ["Noto Sans Bold"], "text-size": 11, "text-offset": [0, 1.9], "text-optional": true },
+          paint: { "icon-opacity": ["interpolate", ["linear"], ["zoom"], 11, 1, 12, 0], "text-color": "#eaf4ff", "text-halo-color": "rgba(8,12,20,0.85)", "text-halo-width": 1.2,
+            "text-opacity": ["interpolate", ["linear"], ["zoom"], 11, 1, 12, 0] } },
+        // Line numbers floating over the live vehicles
+        { id: "veh-labels", type: "symbol", source: "veh", minzoom: 13.5,
+          layout: { "text-field": ["get", "line"], "text-font": ["Noto Sans Bold"], "text-size": 11, "text-offset": [0, -1.7],
+            "text-allow-overlap": false, "text-padding": 1, "text-pitch-alignment": "viewport" },
+          paint: { "text-color": "#10131a", "text-halo-color": ["get", "color"], "text-halo-width": 3 } },
+      ],
+      sky: { "sky-color": "#0b1424", "horizon-color": "#22324d", "fog-color": "#0b1424", "sky-horizon-blend": 0.6, "horizon-fog-blend": 0.8, "fog-ground-blend": 0.9 },
+    },
+    center: [24.7453, 59.4372], // Raekoja plats
+    zoom: 16.4, pitch: 62, bearing: -28, maxPitch: 85,
+    antialias: true,
+  });
+
+  // ---------- night / day ----------
+  let night = 1;
+  function applyLight() {
+    if (!map.isStyleLoaded()) { map.once("load", applyLight); return; }
+    document.getElementById("night").classList.toggle("on", !!night);
+    document.getElementById("night").textContent = night ? "🌙 Night" : "☀️ Day";
+    map.setPaintProperty("ortho", "raster-brightness-max", night ? ["interpolate", ["linear"], ["zoom"], 8, 0.42, 13, 0.38, 16, 0.3] : 1);
+    map.setPaintProperty("ortho", "raster-saturation", night ? -0.35 : 0);
+    const P = (l, k, v) => map.setPaintProperty(l, k, v), Zi = (...st) => ["interpolate", ["linear"], ["zoom"], ...st];
+    P("n-water", "fill-opacity", night ? Zi(6, 0.85, 13, 0.6, 16, 0.45) : 0);
+    P("n-town", "fill-opacity", night ? Zi(6, 0.2, 11, 0.14, 14, 0.05, 15.5, 0) : 0);
+    P("n-road-glow", "line-opacity", night ? Zi(6, 0.75, 12, 0.5, 16, 0.6, 18, 0.55) : 0);
+    P("n-lamps", "icon-opacity", night ? Zi(14.5, 0, 15.2, 0.9) : 0);
+    P("n-road", "line-opacity", night ? Zi(6, 0.95, 12, 0.8, 15, 0.4, 17, 0.14) : 0);
+    // far out the routes stay in the background (roads and vehicles lead); closer in they take over
+    // county lines run along nearly every country road, so they only appear once zoomed in to a town
+    const cty = (far, near) => ["match", ["get", "rank"], 0, far, near];
+    P("routes-glow", "line-opacity", night ? Zi(6, cty(0, 0.12), 10.5, cty(0, 0.2), 12, cty(0.15, 0.22), 14, 0.28, 16, 0.08) : Zi(6, cty(0, 0.1), 14, 0.1, 16, 0));
+    P("routes", "line-opacity", night ? Zi(6, cty(0, 0.55), 10.5, cty(0, 0.65), 12, cty(0.5, 0.7), 14, 0.8, 16.5, 0.18) : Zi(6, cty(0, 0.5), 11, cty(0, 0.5), 12, cty(0.4, 0.55), 16.5, 0.12));
+    P("places", "text-color", night ? "#f2f4f8" : "#1d2128");
+    P("places", "text-halo-color", night ? "rgba(8,12,20,0.85)" : "rgba(255,255,255,0.9)");
+    map.setPaintProperty("ortho", "raster-contrast", night ? 0.15 : 0);
+    map.setPaintProperty("street-names", "text-color", night ? "rgba(235,240,250,0.82)" : "rgba(30,32,38,0.9)");
+    map.setPaintProperty("street-names", "text-halo-color", night ? "rgba(10,14,22,0.75)" : "rgba(255,255,255,0.8)");
+    map.setSky(night
+      ? { "sky-color": "#0b1424", "horizon-color": "#22324d", "fog-color": "#0b1424", "sky-horizon-blend": 0.6, "horizon-fog-blend": 0.8, "fog-ground-blend": 0.9 }
+      : { "sky-color": "#8fb8e6", "horizon-color": "#dfe9f3", "fog-color": "#dfe9f3", "sky-horizon-blend": 0.5, "horizon-fog-blend": 0.7, "fog-ground-blend": 0.92 });
+    map.triggerRepaint();
+  }
+  document.getElementById("night").onclick = () => { night = 1 - night; applyLight(); };
+  document.getElementById("tilt").onclick = () => map.easeTo({ pitch: map.getPitch() > 20 ? 0 : 62, duration: 700 });
+
+  // ---------- 3D buildings: a WebGL custom layer drawing the LOD2 tiles ----------
+  const VS = `#version 300 es
+  in vec4 aPos;                      // x, y, z, and u: distance along the wall (from the tile file)
+  uniform mat4 uMVP;
+  uniform float uUnit;
+  uniform vec3 uTU, uTV;             // orthophoto texture coords: u = TU.x + TU.y*x + TU.z*y (x, y in metres)
+  out vec3 vLocal;
+  out float vAlong;
+  out vec2 vUV;
+  void main() {
+    vec3 p = aPos.xyz * uUnit;       // metres: x east, y north, z up from the building's foot
+    vLocal = p; vAlong = aPos.w * uUnit;
+    vUV = vec2(uTU.x + uTU.y * p.x + uTU.z * p.y, uTV.x + uTV.y * p.x + uTV.z * p.y);
+    gl_Position = uMVP * vec4(p, 1.0);
+  }`;
+  const FS = `#version 300 es
+  precision highp float;
+  in vec3 vLocal;
+  in float vAlong;
+  in vec2 vUV;
+  uniform float uNight;
+  uniform float uHasTex;
+  uniform sampler2D uTex;            // the aerial photo of this cell: roofs take their real colour from it
+  uniform vec2 uCell;                // cell key, so the window pattern differs per area
+  uniform vec3 uCutA, uCutB;         // riding along: the camera and the vehicle, in this cell's metres
+  uniform float uCutR;               // radius at the vehicle of the see-through cone between them (0 = off)
+  out vec4 outColor;
+  float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+  float bayer4(vec2 p) {             // ordered 4×4 threshold, 0..1: a fine, even screen-door pattern
+    ivec2 q = ivec2(mod(p, 4.0));
+    int i = q.x + q.y * 4;
+    int m[16] = int[16](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
+    return (float(m[i]) + 0.5) / 16.0;
+  }
+  void main() {
+    if (uCutR > 0.0) {                // between the camera and the followed vehicle, buildings turn see-through
+      vec3 ab = uCutB - uCutA;
+      float t = clamp(dot(vLocal - uCutA, ab) / max(dot(ab, ab), 1e-3), 0.0, 1.0);
+      float r = mix(1.5, uCutR, t), d = distance(vLocal, uCutA + ab * t);
+      float keep = mix(0.12, 1.0, smoothstep(r * 0.7, r, d));   // 12% of the pixels inside, fading out to the edge
+      if (t < 0.97 && bayer4(gl_FragCoord.xy) > keep) discard;
+    }
+    vec3 n = normalize(cross(dFdx(vLocal), dFdy(vLocal)));
+    bool roof = abs(n.z) > 0.12;     // anything not close to vertical is roof (old-town roofs are steep)
+    vec2 sun = normalize(vec2(-0.55, -0.83));
+    vec3 photo = uHasTex > 0.5 ? texture(uTex, vUV).rgb : vec3(0.56, 0.54, 0.52);
+    if (roof) {
+      float slope = 0.88 + 0.12 * abs(n.z) + 0.10 * dot(normalize(n.xy + 1e-6), sun) * (1.0 - abs(n.z));
+      vec3 day = photo * slope;
+      vec3 dark = photo * 0.16 + vec3(0.02, 0.025, 0.04);
+      outColor = vec4(mix(day, dark, uNight), 1.0);
+      return;
+    }
+    vec2 wn = normalize(n.xy + 1e-6);
+    float shade = 0.62 + 0.38 * abs(dot(wn, sun));
+    // Day walls: warm plaster, nudged towards the colour the photo has at that spot so streets don't look cloned.
+    float tint = hash(floor(vLocal.xy / 9.0) + uCell);
+    vec3 plaster = mix(vec3(0.84, 0.79, 0.70), vec3(0.78, 0.74, 0.69), tint);
+    vec3 wallDay = mix(plaster, photo, 0.28) * shade;
+    vec3 col = mix(wallDay, vec3(0.10, 0.11, 0.15) * (0.75 + 0.25 * shade), uNight);
+    // at night the street lamps light the ground floors warm, fading out by the third floor
+    col += vec3(1.0, 0.66, 0.34) * 0.22 * uNight * (1.0 - smoothstep(0.0, 9.0, vLocal.z));
+    // Windows: a grid on every wall, about 3.3 m wide and 3 m per floor; at night a share of them glow.
+    float along = vAlong;            // exact, from the file: windows line up and their edges stay clean
+    vec2 g = vec2(along / 3.3, (vLocal.z - 0.6) / 3.0);
+    vec2 cell = floor(g), f = fract(g);
+    // Soft window edges: each edge is blurred over one screen pixel (fwidth), so they stay smooth up close;
+    // far away, where a window is smaller than a few pixels, the grid fades to its average instead of shimmering.
+    vec2 fw = max(fwidth(g), vec2(1e-4));
+    float gx = smoothstep(0.22 - fw.x, 0.22 + fw.x, f.x) * (1.0 - smoothstep(0.78 - fw.x, 0.78 + fw.x, f.x));
+    float gy = smoothstep(0.30 - fw.y, 0.30 + fw.y, f.y) * (1.0 - smoothstep(0.82 - fw.y, 0.82 + fw.y, f.y));
+    float far = smoothstep(0.18, 0.45, max(fw.x, fw.y));
+    float glassK = mix(gx * gy, 0.29, far) * smoothstep(0.9, 1.1, vLocal.z);
+    if (glassK > 0.001) {
+      float r = hash(cell + uCell * 0.37 + floor(vLocal.xy / 40.0));
+      vec3 lit = mix(vec3(1.0, 0.78, 0.45), vec3(1.0, 0.92, 0.75), hash(cell.yx + 3.1));
+      vec3 dayGlass = wallDay * vec3(0.62, 0.66, 0.72);
+      // far away: the average of lit and dark windows, so the night glow doesn't sparkle either
+      vec3 nightGlass = mix(r > 0.58 ? lit * (0.75 + 0.25 * r) : vec3(0.05, 0.06, 0.09), mix(vec3(0.05, 0.06, 0.09), vec3(1.0, 0.84, 0.58) * 0.85, 0.42), far);
+      col = mix(col, mix(dayGlass, nightGlass, uNight), glassK);
+    }
+    outColor = vec4(col, 1.0);
+  }`;
+
+  const tiles = new Map(); // key → { meta, state: "loading"|"ready"|"failed", vao, count }
+  let index = null, inflight = 0, drawn = 0;
+  const buildingsLayer = {
+    id: "lod2-buildings",
+    type: "custom",
+    renderingMode: "3d",
+    onAdd(m, gl) {
+      this.gl = gl;
+      const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
+      const p = gl.createProgram();
+      gl.attachShader(p, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+      this.prog = p;
+      this.loc = { aPos: gl.getAttribLocation(p, "aPos") };
+      for (const u of ["uMVP", "uUnit", "uNight", "uCell", "uTU", "uTV", "uTex", "uHasTex", "uCutA", "uCutB", "uCutR"]) this.loc[u] = gl.getUniformLocation(p, u);
+    },
+    upload(t, buf) {
+      const gl = this.gl, dv = new DataView(buf);
+      const vc = dv.getUint32(4, true), ic = dv.getUint32(8, true);
+      t.unit = dv.getFloat32(12, true);
+      if (String.fromCharCode(...new Uint8Array(buf, 0, 4)) !== "TLB2") throw new Error("old tile format: rebuild with scripts/3d/build-tiles.mjs");
+      const pos = new Int16Array(buf, 16, vc * 4), idx = new Uint32Array(buf, 16 + vc * 8, ic);
+      t.vao = gl.createVertexArray(); gl.bindVertexArray(t.vao);
+      const vb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, vb); gl.bufferData(gl.ARRAY_BUFFER, pos, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(this.loc.aPos); gl.vertexAttribPointer(this.loc.aPos, 4, gl.SHORT, false, 8, 0);
+      const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idx, gl.STATIC_DRAW);
+      gl.bindVertexArray(null);
+      t.count = ic; t.state = "ready";
+      // Where this cell sits: its centre, and where 1 m east / 1 m north / 1 m up land in mercator units.
+      const o = maplibregl.MercatorCoordinate.fromLngLat([t.meta.lng, t.meta.lat], 0);
+      const e = maplibregl.MercatorCoordinate.fromLngLat(t.meta.east, 0), n = maplibregl.MercatorCoordinate.fromLngLat(t.meta.north, 0);
+      const s = o.meterInMercatorCoordinateUnits();
+      t.model = [(e.x - o.x) / 100, (e.y - o.y) / 100, 0, 0, (n.x - o.x) / 100, (n.y - o.y) / 100, 0, 0, 0, 0, s, 0, o.x, o.y, 0, 1];
+      // and back: mercator → this cell's metres (for the ride-along cutaway)
+      const [a, b, c, d] = [t.model[0], t.model[4], t.model[1], t.model[5]], det = a * d - b * c;
+      t.toCell = (mx, my) => [(d * (mx - o.x) - b * (my - o.y)) / det, (-c * (mx - o.x) + a * (my - o.y)) / det];
+      const [ce, cn] = t.meta.k.split("_").map(Number); t.cellKey = [ce % 97, cn % 89];
+      this.photo(t, o, e, n);
+      map.triggerRepaint();
+    },
+    // Stitch the zoom-16 orthophoto tiles under this cell into one texture (~1.2 m per pixel) and work out
+    // the affine map from the cell's local metres to texture coordinates.
+    photo(t, o, e, n) {
+      // Sharper photo (z17, ~0.6 m/px) for cells near the camera, z16 (~1.2 m/px) further out, to keep GPU memory sane.
+      const c = map.getCenter(), dKm = Math.hypot((t.meta.lng - c.lng) * 56.6, (t.meta.lat - c.lat) * 111.3);
+      const Z = dKm < 0.9 ? 17 : 16, N = 2 ** Z, half = 320; // metres around the centre (cell 250 + overhang)
+      const ex = [(e.x - o.x) / 100, (e.y - o.y) / 100], ny = [(n.x - o.x) / 100, (n.y - o.y) / 100];
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const [sx, sy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+        const x = o.x + (ex[0] * sx + ny[0] * sy) * half, y = o.y + (ex[1] * sx + ny[1] * sy) * half;
+        minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+      }
+      const tx0 = Math.floor(minX * N), tx1 = Math.floor(maxX * N), ty0 = Math.floor(minY * N), ty1 = Math.floor(maxY * N);
+      const cols = tx1 - tx0 + 1, rows = ty1 - ty0 + 1;
+      const canvas = document.createElement("canvas"); canvas.width = cols * 256; canvas.height = rows * 256;
+      const ctx = canvas.getContext("2d");
+      // texture coords: u = (mercX*N - tx0)/cols, v = (mercY*N - ty0)/rows; mercX/Y are linear in local metres
+      const u0 = (o.x * N - tx0) / cols, v0 = (o.y * N - ty0) / rows;
+      t.tu = [u0, ex[0] * N / cols, ny[0] * N / cols];
+      t.tv = [v0, ex[1] * N / rows, ny[1] * N / rows];
+      const jobs = [];
+      for (let ty = ty0; ty <= ty1; ty++) for (let tx = tx0; tx <= tx1; tx++) {
+        const url = ORTHO.replace("{z}", Z).replace("{x}", tx).replace("{y}", N - 1 - ty); // TMS rows count from the south
+        jobs.push(new Promise((res) => { const im = new Image(); im.crossOrigin = "anonymous"; im.onload = () => { ctx.drawImage(im, (tx - tx0) * 256, (ty - ty0) * 256); res(); }; im.onerror = res; im.src = url; }));
+      }
+      Promise.all(jobs).then(() => {
+        const gl = this.gl;
+        t.tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t.tex);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+        gl.generateMipmap(gl.TEXTURE_2D);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        map.triggerRepaint();
+      });
+    },
+    render(gl, args) {
+      if (!index) return;
+      const main = args.defaultProjectionData ? args.defaultProjectionData.mainMatrix : args.modelViewProjectionMatrix;
+      gl.useProgram(this.prog);
+      gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.depthMask(true); gl.disable(gl.CULL_FACE); gl.disable(gl.BLEND);
+      gl.uniform1f(this.loc.uNight, night);
+      const cut = window.rideCut; // set by the ride-along camera: { r, a: [x, y, z], b: [x, y, z] } in scene metres
+      gl.uniform1f(this.loc.uCutR, cut ? cut.r : 0);
+      drawn = 0;
+      for (const t of tiles.values()) {
+        if (t.state !== "ready" || !t.visible) continue;
+        if (cut) {
+          const A = t.toCell(X0 + cut.a[0] * METRE, Y0 - cut.a[1] * METRE), B = t.toCell(X0 + cut.b[0] * METRE, Y0 - cut.b[1] * METRE);
+          gl.uniform3f(this.loc.uCutA, A[0], A[1], cut.a[2]); gl.uniform3f(this.loc.uCutB, B[0], B[1], cut.b[2]);
+        }
+        gl.uniformMatrix4fv(this.loc.uMVP, false, mul(main, t.model));
+        gl.uniform1f(this.loc.uUnit, t.unit);
+        gl.uniform2f(this.loc.uCell, t.cellKey[0], t.cellKey[1]);
+        gl.uniform1f(this.loc.uHasTex, t.tex ? 1 : 0);
+        if (t.tex) { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, t.tex); gl.uniform1i(this.loc.uTex, 0); gl.uniform3fv(this.loc.uTU, t.tu); gl.uniform3fv(this.loc.uTV, t.tv); }
+        gl.bindVertexArray(t.vao);
+        gl.drawElements(gl.TRIANGLES, t.count, gl.UNSIGNED_INT, 0);
+        drawn++;
+      }
+      gl.bindVertexArray(null);
+    },
+  };
+  // column-major 4×4 multiply in float64, so tiles stay steady when zoomed in close
+  function mul(a, b) {
+    const o = new Float32Array(16);
+    for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
+      let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k];
+      o[c * 4 + r] = s;
+    }
+    return o;
+  }
+
+  // Load the cells around what the camera sees (a tilted view reaches far, so cap by distance from centre).
+  function updateTiles() {
+    if (!index) return;
+    const z = map.getZoom(), c = map.getCenter(), b = map.getBounds();
+    const reach = Math.min(4500, 900 * Math.pow(2, 16.5 - z) + map.getPitch() * 25); // metres
+    const kmLat = 111320, kmLng = 111320 * Math.cos(c.lat * Math.PI / 180);
+    let want = 0;
+    for (const meta of index.tiles) {
+      const dx = (meta.lng - c.lng) * kmLng, dy = (meta.lat - c.lat) * kmLat;
+      const near = z >= 13 && Math.hypot(dx, dy) < reach + 360 &&
+        meta.lng > b.getWest() - 0.02 && meta.lng < b.getEast() + 0.02 && meta.lat > b.getSouth() - 0.01 && meta.lat < b.getNorth() + 0.01;
+      let t = tiles.get(meta.k);
+      if (near && !t) { t = { meta, state: "new" }; tiles.set(meta.k, t); }
+      if (t) t.visible = near;
+      if (near) want++;
+    }
+    for (const t of tiles.values()) {
+      if (t.state !== "new" || !t.visible || inflight >= 6) continue;
+      t.state = "loading"; inflight++;
+      fetch(`/3d/data/${t.meta.k}.bin`).then((r) => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+        .then((buf) => buildingsLayer.upload(t, buf))
+        .catch(() => { t.state = "failed"; })
+        .finally(() => { inflight--; updateTiles(); });
+    }
+    const ready = [...tiles.values()].filter((t) => t.state === "ready" && t.visible).length;
+    document.getElementById("status").textContent = `${ready}/${want} building tiles · zoom ${z.toFixed(1)}`;
+  }
+
+  // the lamp dot: a small warm core with a soft halo
+  map.on("styleimagemissing", (e) => {
+    if (e.id !== "lamp-glow" || map.hasImage("lamp-glow")) return;
+    const n = 48, c = document.createElement("canvas"); c.width = c.height = n;
+    const g = c.getContext("2d"), r = g.createRadialGradient(n / 2, n / 2, 0, n / 2, n / 2, n / 2);
+    r.addColorStop(0, "rgba(255,244,214,1)"); r.addColorStop(0.12, "rgba(255,214,140,0.95)"); r.addColorStop(0.4, "rgba(255,170,80,0.35)"); r.addColorStop(1, "rgba(255,150,60,0)");
+    g.fillStyle = r; g.fillRect(0, 0, n, n);
+    map.addImage("lamp-glow", g.getImageData(0, 0, n, n), { pixelRatio: 2 });
+  });
+  map.on("styleimagemissing", (e) => {
+    if (e.id !== "plane" || map.hasImage("plane")) return;
+    const n = 64, c = document.createElement("canvas"); c.width = c.height = n; const g = c.getContext("2d");
+    g.translate(n / 2, n / 2); g.fillStyle = "#fff"; g.strokeStyle = "rgba(10,20,40,0.85)"; g.lineWidth = 2.2; g.lineJoin = "round";
+    g.beginPath(); // nose up: fuselage, wings, tailplane
+    g.moveTo(0, -27); g.quadraticCurveTo(4, -24, 4, -14); g.lineTo(4, -6); g.lineTo(27, 5); g.lineTo(27, 10); g.lineTo(4, 5); g.lineTo(3, 17);
+    g.lineTo(11, 23); g.lineTo(11, 27); g.lineTo(0, 24); g.lineTo(-11, 27); g.lineTo(-11, 23); g.lineTo(-3, 17); g.lineTo(-4, 5); g.lineTo(-27, 10);
+    g.lineTo(-27, 5); g.lineTo(-4, -6); g.lineTo(-4, -14); g.quadraticCurveTo(-4, -24, 0, -27); g.closePath(); g.stroke(); g.fill();
+    map.addImage("plane", g.getImageData(0, 0, n, n), { pixelRatio: 2 });
+  });
+  map.on("load", async () => {
+    applyLight();
+    // drawn after the street names, so a building in front of a name hides it (names lie on the ground)
+    map.addLayer(buildingsLayer, "veh-glow");
+    map.addLayer(sceneLayer, "veh-glow");
+    index = await (await fetch("/3d/data/index.json")).json();
+    updateTiles();
+  });
+  map.on("moveend", updateTiles);
+  map.on("move", () => { clearTimeout(window.__tu); window.__tu = setTimeout(updateTiles, 150); });
+  window.map3d = map; // for poking at in devtools
+</script>
+<script>
+  // ---------- Trees, street lamps and live vehicles: a second WebGL layer ----------
+  // Everything here lives in one local frame: metres east/north of a fixed Web Mercator origin (from the
+  // trees file, else computed the same way), so one float64 matrix per frame places it all without jitter.
+  const LNG0 = 24.75, LAT0 = 59.43;
+  const X0 = (LNG0 + 180) / 360;
+  const Y0 = (() => { const s = Math.sin(LAT0 * Math.PI / 180); return 0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI); })();
+  const METRE = 1 / (40075016.68557849 * Math.cos(LAT0 * Math.PI / 180));
+  const toLocal = (lng, lat) => { const m = maplibregl.MercatorCoordinate.fromLngLat([lng, lat]); return [(m.x - X0) / METRE, -(m.y - Y0) / METRE]; };
+  const SCENE_MODEL = [METRE, 0, 0, 0, 0, -METRE, 0, 0, 0, 0, METRE, 0, X0, Y0, 0, 1];
+
+  const COMMON = `#version 300 es
+  precision highp float;
+  float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }`;
+
+  // Trees: one mesh (a trunk and a low-poly crown), drawn once per tree with instancing.
+  const TREE_VS = COMMON + `
+  in vec3 aPos; in float aPart; in vec3 aInst;      // aInst: x, y, height
+  uniform mat4 uMVP;
+  out vec3 vW; out float vPart; out float vRand;
+  void main() {
+    float h = aInst.z, r = hash(aInst.xy);
+    vec3 p = aPart > 0.5
+      ? vec3(aPos.xy * h * (0.26 + 0.08 * r), h * 0.62 + aPos.z * h * 0.40)   // crown
+      : vec3(aPos.xy * 0.22, aPos.z * h * 0.55);                              // trunk
+    vW = p + vec3(aInst.xy, 0.0); vPart = aPart; vRand = r;
+    gl_Position = uMVP * vec4(vW, 1.0);
+  }`;
+  const TREE_FS = COMMON + `
+  in vec3 vW; in float vPart; in float vRand;
+  uniform float uNight;
+  uniform vec3 uCutA, uCutB; uniform float uCutR;
+  out vec4 o;
+  void main() {
+    if (uCutR > 0.0) {
+      vec3 ab = uCutB - uCutA;
+      float t = clamp(dot(vW - uCutA, ab) / max(dot(ab, ab), 1e-3), 0.0, 1.0);
+      if (t < 0.97 && distance(vW, uCutA + ab * t) < mix(3.0, uCutR, t)) discard;
+    }
+    vec3 n = normalize(cross(dFdx(vW), dFdy(vW)));
+    float light = 0.62 + 0.38 * clamp(dot(n, normalize(vec3(-0.4, -0.6, 0.7))), 0.0, 1.0);
+    vec3 day = vPart > 0.5 ? mix(vec3(0.20, 0.36, 0.16), vec3(0.33, 0.45, 0.20), vRand) * light : vec3(0.30, 0.22, 0.15) * light;
+    vec3 dark = vPart > 0.5 ? vec3(0.03, 0.06, 0.04) * (0.7 + 0.6 * light) : vec3(0.04, 0.035, 0.03);
+    o = vec4(mix(day, dark, uNight), 1.0);
+  }`;
+
+  // Street lamps at night: a soft pool of light on the ground plus a bright point at the lamp head.
+  const LAMP_VS = COMMON + `
+  in vec2 aCorner; in vec2 aInst;
+  uniform mat4 uMVP; uniform float uPool;
+  out vec2 vC;
+  void main() {
+    vC = aCorner;
+    vec3 p = uPool > 0.5 ? vec3(aInst + aCorner * 17.0, 0.05) : vec3(aInst, 6.5);
+    gl_Position = uMVP * vec4(p, 1.0);
+    if (uPool < 0.5) { gl_Position.xy += aCorner * 0.0; gl_PointSize = clamp(420.0 / gl_Position.w, 2.0, 30.0); }
+  }`;
+  const LAMP_FS = COMMON + `
+  in vec2 vC;
+  uniform float uPool;
+  out vec4 o;
+  void main() {
+    float d = uPool > 0.5 ? length(vC) : length(gl_PointCoord - 0.5) * 2.0;
+    float a = uPool > 0.5 ? pow(max(0.0, 1.0 - d), 1.6) * 0.62 : pow(max(0.0, 1.0 - d), 2.0) * 1.6;
+    o = vec4(vec3(1.0, 0.82, 0.55) * a, a);
+  }`;
+
+  // Vehicles: a box per vehicle, sized by type, turned to its heading, glass band along the sides.
+  const VEH_VS = COMMON + `
+  in vec3 aPos; in vec4 aInst; in vec4 aSize;       // aInst: x, y, cos, sin · aSize: length, width, height, colour index
+  uniform mat4 uMVP;
+  out vec3 vW; out vec3 vL; out float vCol;
+  void main() {
+    vec3 s = aSize.xyz, q = aPos * s;                 // aPos: x along, y across, z up (0..1)
+    vec2 xy = vec2(q.x * aInst.w + q.y * aInst.z, q.x * aInst.z - q.y * aInst.w);  // heading: x→(sin,cos) east/north
+    vW = vec3(aInst.xy + xy, q.z); vL = aPos; vCol = aSize.w;
+    gl_Position = uMVP * vec4(vW, 1.0);
+  }`;
+  const VEH_FS = COMMON + `
+  in vec3 vW; in vec3 vL; in float vCol;
+  uniform float uNight; uniform vec3 uPal[6];
+  out vec4 o;
+  void main() {
+    vec3 n = normalize(cross(dFdx(vW), dFdy(vW)));
+    vec3 body = uPal[int(vCol + 0.5)];
+    float light = 0.7 + 0.3 * abs(dot(n.xy, normalize(vec2(-0.55, -0.83))));
+    vec3 c = body * light;
+    bool side = abs(n.z) < 0.5;
+    if (side && vL.z > 0.42 && vL.z < 0.82) c = mix(vec3(0.16, 0.20, 0.26), vec3(1.0, 0.92, 0.72), uNight);   // windows, lit at night
+    if (!side) c = mix(body * 1.08, body * 0.55, uNight);
+    if (side && uNight > 0.5 && !(vL.z > 0.42 && vL.z < 0.82)) c = body * 0.55;
+    o = vec4(c, 1.0);
+  }`;
+
+  const TYPES = { tram: [0, 30, 2.6, 3.5], troll: [1, 18, 2.55, 3.4], bus: [2, 13, 2.55, 3.2], county: [3, 13, 2.55, 3.3], tartu: [4, 12, 2.55, 3.2], train: [5, 75, 3.0, 4.3] };
+  const PAL = ["#ff9a76", "#8cbcff", "#5fd6ae", "#f4b6d6", "#d7e38a", "#ffc940"];
+  const PAL_RGB = new Float32Array(PAL.flatMap((h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16) / 255)));
+
+  function icosphere() { // 12 vertices, 20 faces, unit radius, z from -1..1
+    const t = (1 + Math.sqrt(5)) / 2;
+    const v = [[-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0], [0, -1, t], [0, 1, t], [0, -1, -t], [0, 1, -t], [t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1]]
+      .map(([x, y, z]) => { const l = Math.hypot(x, y, z); return [x / l, z / l, y / l]; });
+    const f = [[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8], [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]];
+    return { v, f };
+  }
+  function boxMesh(x0, x1, y0, y1, z0, z1) {
+    const v = [[x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0], [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]];
+    const f = [[0, 1, 2], [0, 2, 3], [4, 6, 5], [4, 7, 6], [0, 4, 5], [0, 5, 1], [1, 5, 6], [1, 6, 2], [2, 6, 7], [2, 7, 3], [3, 7, 4], [3, 4, 0]];
+    return { v, f };
+  }
+
+  // ---------- Buses: a modelled Solaris Urbino in Tallinna Transport colours ----------
+  // Geometry is built here in metres (x forward, y across, z up); the livery is painted in the shader from
+  // the position on the body, so hundreds of buses need no textures. 18 m articulated for TLT city buses,
+  // 12 m solo for Harju and Tartu county buses (in their map colours).
+  function busMesh(L, articulated, poles = false) {
+    const W = 2.55, P = [], K = [];
+    const tri = (a, b, c, part) => { P.push(...a, ...b, ...c); K.push(part, part, part); };
+    const quad = (a, b, c, d, part) => { tri(a, b, c, part); tri(a, c, d, part); };
+    const fc = 0.22, rc = 0.18, fx = L / 2, rx = -L / 2, hw = W / 2;
+    const outline = [[fx - fc, -hw], [fx, -hw + fc], [fx, hw - fc], [fx - fc, hw], [rx + rc, hw], [rx, hw - rc], [rx, -hw + rc], [rx + rc, -hw]];
+    const ring = (z, inset) => outline.map(([x, y]) => [x * (1 - inset / fx), y * (1 - inset / hw), z]);
+    const rings = [ring(0.32, 0), ring(2.95, 0), ring(3.1, 0.14)];
+    for (let r = 0; r + 1 < rings.length; r++) for (let i = 0; i < 8; i++) { const j = (i + 1) % 8; quad(rings[r][i], rings[r][j], rings[r + 1][j], rings[r + 1][i], 0); }
+    for (let i = 1; i + 1 < 8; i++) { tri(rings[0][0], rings[0][i], rings[0][i + 1], 0); tri(rings[2][0], rings[2][i], rings[2][i + 1], 0); }
+    const box = (x0, x1, y0, y1, z0, z1, part) => {
+      const v = (x, y, z) => [x, y, z];
+      quad(v(x0, y0, z1), v(x1, y0, z1), v(x1, y1, z1), v(x0, y1, z1), part);
+      quad(v(x0, y0, z0), v(x1, y0, z0), v(x1, y0, z1), v(x0, y0, z1), part);
+      quad(v(x0, y1, z0), v(x1, y1, z0), v(x1, y1, z1), v(x0, y1, z1), part);
+      quad(v(x1, y0, z0), v(x1, y1, z0), v(x1, y1, z1), v(x1, y0, z1), part);
+      quad(v(x0, y0, z0), v(x0, y1, z0), v(x0, y1, z1), v(x0, y0, z1), part);
+    };
+    // roof: battery / climate pods, and on the articulated e-bus the charging rails seen in the photo
+    box(fx - 4.4, fx - 1.0, -0.85, 0.85, 3.08, 3.45, 1);
+    if (articulated) {
+      box(fx - 9.6, fx - 5.2, -0.95, 0.95, 3.08, 3.36, 1);
+      box(fx - 9.4, fx - 5.4, -0.62, -0.5, 3.36, 3.56, 1); box(fx - 9.4, fx - 5.4, 0.5, 0.62, 3.36, 3.56, 1);
+      box(rx + 0.8, rx + 4.6, -0.9, 0.9, 3.08, 3.34, 1);
+    } else box(rx + 0.8, rx + 3.6, -0.9, 0.9, 3.08, 3.34, 1);
+    if (poles) {
+      // trolley poles: a base on the roof, then a thin beam back and up to the overhead wires (~5.6 m)
+      box(fx - 5.4, fx - 3.9, -0.7, 0.7, 3.34, 3.5, 1);
+      for (const y of [-0.32, 0.32]) {
+        const a = [fx - 4.4, y, 3.5], b = [fx - 4.4 - 5.6, y * 1.3, 5.55], w = 0.05;
+        const up = [0, 0, w], side = [0, w, 0], add = (p, q, k = 1) => p.map((v, i) => v + q[i] * k);
+        quad(add(a, side), add(b, side), add(add(b, side), up, 2), add(add(a, side), up, 2), 3);
+        quad(add(a, side, -1), add(b, side, -1), add(add(b, side, -1), up, 2), add(add(a, side, -1), up, 2), 3);
+        quad(add(add(a, side), up, 2), add(add(b, side), up, 2), add(add(b, side, -1), up, 2), add(add(a, side, -1), up, 2), 3);
+        box(b[0] - 0.25, b[0] + 0.05, y * 1.3 - 0.08, y * 1.3 + 0.08, 5.5, 5.65, 3);  // the shoe on the wire
+      }
+    }
+    // "rabbit ear" mirrors
+    box(fx - 0.1, fx + 0.25, -hw - 0.22, -hw + 0.05, 1.95, 2.55, 3); box(fx - 0.1, fx + 0.25, hw - 0.05, hw + 0.22, 1.95, 2.55, 3);
+    // wheels: 14-sided cylinders across the body
+    const axles = articulated ? [fx - 2.7, fx - 8.6, rx + 3.2] : [fx - 2.6, rx + 3.6];
+    for (const ax of axles) for (const side of [-1, 1]) {
+      const yi = side * (hw - 0.27), yo = side * (hw + 0.03), R = 0.5, zc = 0.5, S = 14;
+      for (let k = 0; k < S; k++) {
+        const a0 = (k / S) * Math.PI * 2, a1 = ((k + 1) / S) * Math.PI * 2;
+        const p = (a, y) => [ax + Math.cos(a) * R, y, zc + Math.sin(a) * R];
+        quad(p(a0, yi), p(a1, yi), p(a1, yo), p(a0, yo), 2);
+        tri([ax, yo, zc], p(a0, yo), p(a1, yo), 2);
+      }
+    }
+    return { pos: new Float32Array(P), part: new Float32Array(K), count: K.length };
+  }
+  const BUS_ART_L = 18, BUS_SOLO_L = 12;
+  const BUS_VS = COMMON + `
+  in vec3 aPos; in float aPart; in vec4 aInst; in vec4 aMeta;   // aMeta: livery, length, articulated
+  uniform mat4 uMVP;
+  out vec3 vL; out vec3 vW; out float vPart; flat out vec3 vMeta;
+  void main() {
+    vec2 xy = vec2(aPos.x * aInst.w + aPos.y * aInst.z, aPos.x * aInst.z - aPos.y * aInst.w);
+    vL = aPos; vPart = aPart; vMeta = aMeta.xyz;
+    vW = vec3(aInst.xy + xy, aPos.z);
+    gl_Position = uMVP * vec4(vW, 1.0);
+  }`;
+  const BUS_FS = COMMON + `
+  in vec3 vL; in vec3 vW; in float vPart; flat in vec3 vMeta;
+  uniform float uNight; uniform vec3 uLiv[3];
+  out vec4 o;
+  void main() {
+    vec3 n = normalize(cross(dFdx(vL), dFdy(vL)));
+    if (dot(n, vec3(vL.x, vL.y, vL.z - 1.6)) < 0.0) n = -n;          // face outwards from the body centre
+    vec3 prim = uLiv[int(vMeta.x + 0.5)], white = vec3(0.93, 0.94, 0.93), glass = vec3(0.08, 0.10, 0.12);
+    float L = vMeta.y, z = vL.z, x = vL.x, ay = abs(vL.y);
+    float diff = 0.55 + 0.45 * clamp(dot(n, normalize(vec3(0.35, -0.45, 0.82))), 0.0, 1.0);
+    vec3 c = white; vec3 glow = vec3(0.0);
+    if (vPart > 2.5) c = vec3(0.09);                                    // mirrors
+    else if (vPart > 1.5) c = abs(n.y) > 0.7 ? vec3(0.16) : vec3(0.05); // wheels
+    else if (vPart > 0.5) c = vec3(0.80, 0.81, 0.82);                   // roof pods
+    else if (n.z > 0.6) c = white * 0.97;                               // roof
+    else if (n.z < -0.6) c = vec3(0.1);
+    else if (n.x > 0.6) {                                               // front
+      if (z < 0.45) c = vec3(0.12);
+      else if (z < 1.0) {
+        c = prim;
+        if (ay > 0.72 && ay < 1.05 && z > 0.58 && z < 0.86) { c = vec3(0.85); glow = vec3(1.0, 0.95, 0.82) * 1.6; }
+      } else if (z < 2.55) c = glass * 1.4;
+      else if (z < 2.92) {
+        c = vec3(0.05);
+        if (ay < 1.0 && z > 2.62 && z < 2.86 && fract(vL.y * 11.0) < 0.62 && fract(z * 14.0) < 0.62) glow = vec3(1.0, 0.72, 0.28) * 1.4;
+      }
+    } else if (n.x < -0.6) {                                            // rear
+      c = z < 0.45 ? vec3(0.12) : z < 1.1 ? prim : z < 2.5 ? glass : white;
+      if (ay > 0.85 && ay < 1.15 && z > 0.6 && z < 1.25) { c = vec3(0.5, 0.05, 0.05); glow = vec3(1.0, 0.1, 0.08) * 1.2; }
+    } else {                                                            // sides
+      if (z < 0.5) c = vec3(0.17);
+      else if (z < 1.12) c = fract((x * 0.9 + (z - 0.5) * 1.6) / 4.6) < 0.33 ? white : prim;
+      else if (z < 2.62) {
+        c = glass + 0.05 * (z - 1.1);
+        if (fract(x / 1.45) > 0.08) glow = vec3(0.95, 0.86, 0.62) * 0.75;   // lit cabin at night, pillars dark
+      } else if (z < 2.98) c = (z > 2.72 && z < 2.88 && fract(x / 0.62) < 0.5) ? prim : white;
+      if (vMeta.z > 0.5 && abs(x - (L * 0.5 - 10.4)) < 0.42 && z > 0.35) c = vec3(0.45 + 0.08 * sin(x * 70.0));  // bellows
+    }
+    vec3 day = c * diff, nightCol = c * diff * 0.30;
+    o = vec4(mix(day, nightCol, uNight) + glow * uNight, 1.0);
+  }`;
+  const LIVERY = new Float32Array([0.22, 0.76, 0.77, /* TLT teal */ 0.93, 0.55, 0.74, /* Harju */ 0.80, 0.86, 0.42 /* Tartu */]);
+
+  // ---------- Trams (CAF Urbos, Tallinna Transport) and trains (Stadler FLIRT, Elron) ----------
+  // A loft: horizontal rings stacked up the body; each ring has its own front/rear x and half width, so the
+  // noses can slope back towards the roof. Both ends get the same nose (trams and these trains run both ways).
+  function loftMesh(rings, extras) {
+    const P = [], K = [];
+    const tri = (a, b, c, part) => { P.push(...a, ...b, ...c); K.push(part, part, part); };
+    const quad = (a, b, c, d, part) => { tri(a, b, c, part); tri(a, c, d, part); };
+    const outline = (r) => [[r.xf - r.cf, -r.hw], [r.xf, -r.hw + r.cf * 0.8], [r.xf, r.hw - r.cf * 0.8], [r.xf - r.cf, r.hw],
+                            [-r.xf + r.cf, r.hw], [-r.xf, r.hw - r.cf * 0.8], [-r.xf, -r.hw + r.cf * 0.8], [-r.xf + r.cf, -r.hw]].map(([x, y]) => [x, y, r.z]);
+    const R = rings.map(outline);
+    for (let r = 0; r + 1 < R.length; r++) for (let i = 0; i < 8; i++) { const j = (i + 1) % 8; quad(R[r][i], R[r][j], R[r + 1][j], R[r + 1][i], 0); }
+    const top = R[R.length - 1];
+    for (let i = 1; i + 1 < 8; i++) { tri(R[0][0], R[0][i], R[0][i + 1], 0); tri(top[0], top[i], top[i + 1], 0); }
+    const box = (x0, x1, y0, y1, z0, z1, part) => {
+      quad([x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1], part);
+      quad([x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1], part);
+      quad([x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1], part);
+      quad([x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1], part);
+      quad([x0, y0, z0], [x0, y1, z0], [x0, y1, z1], [x0, y0, z1], part);
+    };
+    extras(box, quad);
+    return { pos: new Float32Array(P), part: new Float32Array(K), count: K.length };
+  }
+  const TRAM_L = 32, TRAIN_L = 59;
+  function tramMesh() {
+    const h = TRAM_L / 2;
+    return loftMesh([
+      { z: 0.30, xf: h, hw: 1.2, cf: 0.55 }, { z: 0.95, xf: h, hw: 1.2, cf: 0.6 }, { z: 2.1, xf: h - 0.3, hw: 1.2, cf: 0.65 },
+      { z: 3.0, xf: h - 0.8, hw: 1.17, cf: 0.6 }, { z: 3.35, xf: h - 1.5, hw: 1.05, cf: 0.5 },
+    ], (box) => {
+      for (const sx of [-1, 1]) {
+        box(sx * (h - 1.6) - 1.4, sx * (h - 1.6) + 1.4, -0.8, 0.8, 3.3, 3.62, 1);                 // roof pods over each cab section
+        box(sx * (h + 0.05) - 0.15, sx * (h + 0.05) + 0.15, -1.45, -1.18, 2.0, 2.45, 3);          // mirrors, both ends
+        box(sx * (h + 0.05) - 0.15, sx * (h + 0.05) + 0.15, 1.18, 1.45, 2.0, 2.45, 3);
+        for (const bx of [h - 3.2, h - 9.5]) box(sx * bx - 1.1, sx * bx + 1.1, -1.0, 1.0, 0.0, 0.32, 2); // bogies
+      }
+      box(-2.2, 2.2, -0.85, 0.85, 3.33, 3.6, 1);                                                    // middle section gear
+      // pantograph: a diamond frame and the collector on top
+      box(-0.9, 0.0, -0.05, 0.05, 3.6, 4.15, 3); box(0.0, 0.9, -0.05, 0.05, 4.15, 4.7, 3);
+      box(-0.15, 0.15, -0.75, 0.75, 4.7, 4.78, 3);
+    });
+  }
+  function trainMesh() {
+    const h = TRAIN_L / 2;
+    return loftMesh([
+      { z: 0.55, xf: h, hw: 1.55, cf: 0.7 }, { z: 1.45, xf: h - 0.1, hw: 1.58, cf: 0.85 }, { z: 2.6, xf: h - 0.7, hw: 1.58, cf: 0.95 },
+      { z: 3.55, xf: h - 1.7, hw: 1.5, cf: 0.9 }, { z: 4.25, xf: h - 3.2, hw: 1.3, cf: 0.7 },
+    ], (box) => {
+      for (const sx of [-1, 1]) {
+        box(sx * (h - 7) - 2.2, sx * (h - 7) + 2.2, -0.9, 0.9, 4.2, 4.6, 1);                       // roof gear on the end cars
+        box(sx * (h + 0.1) - 0.25, sx * (h + 0.1) + 0.25, -0.2, 0.2, 0.75, 1.05, 2);                // couplers
+        for (const bx of [h - 3.0, 9.1]) box(sx * bx - 1.4, sx * bx + 1.4, -1.25, 1.25, 0.0, 0.55, 2); // bogies (Jacobs under the gangways)
+      }
+      box(-3, 3, -1.0, 1.0, 4.2, 4.55, 1);
+      box(h - 7.8, h - 7.0, -0.05, 0.05, 4.6, 5.1, 3); box(h - 7.0, h - 6.2, -0.05, 0.05, 5.1, 5.55, 3); box(h - 7.15, h - 6.85, -0.8, 0.8, 5.55, 5.62, 3); // pantograph
+    });
+  }
+  // Tatra KT4 (Tallinn fleet numbers below 500): a short, boxy two-section tram, 18 m, 2.2 m wide,
+  // in Tallinn's blue-and-white. The joint sits in the middle; one bogie under each section.
+  const TATRA_L = 18.1;
+  function tatraMesh() {
+    const h = TATRA_L / 2;
+    return loftMesh([
+      { z: 0.35, xf: h, hw: 1.1, cf: 0.35 }, { z: 1.0, xf: h, hw: 1.1, cf: 0.4 }, { z: 2.55, xf: h - 0.25, hw: 1.1, cf: 0.45 },
+      { z: 3.05, xf: h - 0.45, hw: 1.06, cf: 0.4 }, { z: 3.2, xf: h - 0.7, hw: 0.95, cf: 0.35 },
+    ], (box) => {
+      for (const sx of [-1, 1]) {
+        box(sx * 4.4 - 1.1, sx * 4.4 + 1.1, -0.95, 0.95, 0.0, 0.36, 2);                          // bogies
+        box(sx * (h + 0.04) - 0.12, sx * (h + 0.04) + 0.12, -1.32, -1.08, 1.9, 2.3, 3);          // mirrors
+        box(sx * (h + 0.04) - 0.12, sx * (h + 0.04) + 0.12, 1.08, 1.32, 1.9, 2.3, 3);
+      }
+      box(1.2, 3.6, -0.7, 0.7, 3.18, 3.42, 1);                                                    // resistor box on the roof
+      box(-3.6, -2.6, -0.05, 0.05, 3.42, 3.95, 3); box(-2.6, -1.6, -0.05, 0.05, 3.95, 4.5, 3);    // pantograph
+      box(-1.75, -1.45, -0.7, 0.7, 4.5, 4.58, 3);
+    });
+  }
+  const TATRA_FS = COMMON + `
+  in vec3 vL; in vec3 vW; in float vPart; flat in vec3 vMeta;
+  uniform float uNight;
+  out vec4 o;
+  void main() {
+    vec3 n = normalize(cross(dFdx(vL), dFdy(vL)));
+    if (dot(n, vec3(vL.x, vL.y, vL.z - 1.6)) < 0.0) n = -n;
+    const vec3 white = vec3(0.92, 0.93, 0.92), blue = vec3(0.10, 0.33, 0.66), glass = vec3(0.12, 0.14, 0.16);
+    float z = vL.z, x = vL.x, ax = abs(x), ay = abs(vL.y), H = ${(18.1 / 2).toFixed(2)};
+    float diff = 0.55 + 0.45 * clamp(dot(n, normalize(vec3(0.35, -0.45, 0.82))), 0.0, 1.0);
+    vec3 c = white, glow = vec3(0.0);
+    if (vPart > 2.5) c = vec3(0.12);
+    else if (vPart > 1.5) c = vec3(0.07);
+    else if (vPart > 0.5) c = vec3(0.55);
+    else if (n.z > 0.6) c = vec3(0.78);
+    else if (abs(n.x) > 0.45) {                                         // flat ends
+      if (z < 0.45) c = vec3(0.1);
+      else if (z < 1.25) {
+        c = blue;
+        if (z > 0.7 && z < 0.95 && ay > 0.6 && ay < 0.9) { c = vec3(0.85); glow = (x > 0.0 ? vec3(1.0, 0.95, 0.85) : vec3(1.0, 0.1, 0.08)) * 1.4; }
+      } else if (z < 2.45) c = ay < 0.95 ? glass * 1.5 : white;
+      else if (z < 2.85) { c = vec3(0.06); if (ay < 0.7 && fract(vL.y * 10.0) < 0.6 && fract(z * 12.0) < 0.6) glow = vec3(1.0, 0.7, 0.25) * 1.2; }
+    } else {                                                            // sides
+      if (z < 0.42) c = vec3(0.18);
+      else if (z < 1.1) c = blue;
+      else if (z < 1.2) c = white;
+      else if (z < 2.45) {
+        if (fract((x + 0.5) / 1.5) > 0.1 && ax < H - 0.5) { c = glass; glow = vec3(0.95, 0.88, 0.66) * 0.75; }
+        else c = white;
+      } else if (z < 2.62) c = blue;
+      if (ax < 0.32 && z > 0.38) c = vec3(0.25 + 0.05 * sin(x * 70.0));                       // the joint
+      if (abs(ax - (H - 2.2)) < 0.55 && z > 0.42 && z < 2.45) c = mix(c, vec3(0.3), 0.6);   // doors
+    }
+    o = vec4(mix(c * diff, c * diff * 0.3, uNight) + glow * uNight, 1.0);
+  }`;
+  const TRAM_FS = COMMON + `
+  in vec3 vL; in vec3 vW; in float vPart; flat in vec3 vMeta;
+  uniform float uNight;
+  out vec4 o;
+  void main() {
+    vec3 n = normalize(cross(dFdx(vL), dFdy(vL)));
+    if (dot(n, vec3(vL.x, vL.y, vL.z - 1.7)) < 0.0) n = -n;
+    const vec3 body = vec3(0.88, 0.88, 0.87), red = vec3(0.92, 0.28, 0.15), black = vec3(0.06, 0.065, 0.07), glass = vec3(0.12, 0.14, 0.16);
+    float z = vL.z, x = vL.x, ax = abs(x), ay = abs(vL.y), H = ${(32 / 2).toFixed(1)};
+    float diff = 0.55 + 0.45 * clamp(dot(n, normalize(vec3(0.35, -0.45, 0.82))), 0.0, 1.0);
+    vec3 c = body, glow = vec3(0.0);
+    if (vPart > 2.5) c = vec3(0.12);
+    else if (vPart > 1.5) c = vec3(0.07);
+    else if (vPart > 0.5) c = vec3(0.70, 0.71, 0.72);
+    else if (n.z > 0.6) c = vec3(0.80);
+    else if (abs(n.x) > 0.45) {                                         // noses
+      if (z < 0.42) c = black;
+      else if (z < 0.95) c = red;
+      else if (z < 2.85) {
+        c = black;
+        if (z > 1.5 && ay < 0.95) c = glass * 1.6;
+        if (z > 1.02 && z < 1.2 && ay > 0.55 && ay < 0.95) { c = vec3(0.8); glow = (x > 0.0 ? vec3(1.0, 0.95, 0.85) : vec3(1.0, 0.1, 0.08)) * 1.4; }
+        if (z > 2.5 && z < 2.75 && ay < 0.6 && fract(vL.y * 11.0) < 0.6 && fract(z * 14.0) < 0.6) glow = vec3(1.0, 0.7, 0.25) * 1.3;
+      } else c = body;
+    } else {                                                            // sides
+      if (z < 0.4) c = vec3(0.2);
+      else if (z < 1.15) c = (fract((x - z * 0.9) / 3.4) < 0.36 && ax < H - 1.0) ? red : body;
+      else if (z < 2.55) {
+        if (ax > H - 2.6) c = black;                                    // black around the cab
+        else if (fract(x / 1.38) > 0.09) { c = glass; glow = vec3(0.95, 0.88, 0.66) * 0.8; }
+        else c = body * 0.9;
+      } else if (z < 3.05) c = (z > 2.72 && z < 2.9 && fract(x / 0.9) < 0.5 && ax < H - 1.3) ? red : body;
+      if (abs(ax - 4.5) < 0.34 && z > 0.32) c = vec3(0.30 + 0.06 * sin(x * 70.0));   // gangways
+    }
+    o = vec4(mix(c * diff, c * diff * 0.3, uNight) + glow * uNight, 1.0);
+  }`;
+  const TRAIN_FS = COMMON + `
+  in vec3 vL; in vec3 vW; in float vPart; flat in vec3 vMeta;
+  uniform float uNight;
+  out vec4 o;
+  void main() {
+    vec3 n = normalize(cross(dFdx(vL), dFdy(vL)));
+    if (dot(n, vec3(vL.x, vL.y, vL.z - 2.2)) < 0.0) n = -n;
+    const vec3 orange = vec3(0.93, 0.40, 0.10), black = vec3(0.07, 0.07, 0.075), white = vec3(0.95), glass = vec3(0.14, 0.16, 0.18);
+    float z = vL.z, x = vL.x, ax = abs(x), ay = abs(vL.y), H = ${(59 / 2).toFixed(1)};
+    float diff = 0.55 + 0.45 * clamp(dot(n, normalize(vec3(0.35, -0.45, 0.82))), 0.0, 1.0);
+    vec3 c = orange, glow = vec3(0.0);
+    if (vPart > 2.5) c = vec3(0.15);
+    else if (vPart > 1.5) c = vec3(0.08);
+    else if (vPart > 0.5) c = vec3(0.16);
+    else if (n.z > 0.6) c = vec3(0.17);
+    else if (abs(n.x) > 0.4) {                                          // noses
+      if (z < 1.0) c = vec3(0.12);
+      else if (z < 2.0) {
+        c = orange;
+        if (z > 1.45 && z < 1.7 && ay > 0.85 && ay < 1.25) { c = vec3(0.85); glow = (x > 0.0 ? vec3(1.0, 0.95, 0.85) : vec3(1.0, 0.1, 0.08)) * 1.5; }
+      } else if (z < 3.5) c = ay < 1.1 ? glass * 1.5 : black;
+      else c = black;
+    } else {                                                            // sides
+      float swoosh1 = abs((z - 1.22) - 0.32 * sin(x * 0.17 + 0.6));
+      float swoosh2 = abs((z - 3.38) - 0.22 * sin(x * 0.15 + 2.1));
+      if (z < 0.75) c = vec3(0.12);
+      else if (z < 1.62) c = swoosh1 < 0.05 ? white : orange;
+      else if (z < 3.12) {
+        c = black;
+        if (fract((x + 1.3) / 2.7) < 0.62 && z > 1.85 && z < 2.85) { c = glass; glow = vec3(0.95, 0.88, 0.66) * 0.8; }
+      } else if (z < 3.95) c = swoosh2 < 0.04 ? white : orange;
+      else c = black;
+      if (abs(ax - (H - 15.5)) < 0.65 && z > 0.75 && z < 3.1) { c = white; if (z > 1.7 && z < 2.9 && abs(ax - (H - 15.5)) > 0.08 && abs(ax - (H - 15.5)) < 0.55) c = glass * 1.3; }  // doors
+      if (abs(ax - 9.1) < 0.45 && z > 0.6) c = vec3(0.35 + 0.06 * sin(x * 70.0));     // gangways
+      if (z > 0.9 && z < 1.16 && abs(ax - (H - 21.0)) < 0.75) c = white;              // ELRON badge
+    }
+    o = vec4(mix(c * diff, c * diff * 0.3, uNight) + glow * uNight, 1.0);
+  }`;
+  const tramSet = { buf: new Float32Array(0), n: 0 }, trainSet = { buf: new Float32Array(0), n: 0 };
+
+  var sceneLayer = {
+    id: "scene", type: "custom", renderingMode: "3d",
+    onAdd(m, gl) {
+      this.gl = gl;
+      const prog = (vs, fs) => {
+        const mk = (t, src) => { const s = gl.createShader(t); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
+        const p = gl.createProgram(); gl.attachShader(p, mk(gl.VERTEX_SHADER, vs)); gl.attachShader(p, mk(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p);
+        if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+        const u = new Proxy({}, { get: (c, k) => (k in c ? c[k] : (c[k] = gl.getUniformLocation(p, k))) });
+        return { p, u, a: (n) => gl.getAttribLocation(p, n) };
+      };
+      this.tree = prog(TREE_VS, TREE_FS); this.lamp = prog(LAMP_VS, LAMP_FS); this.veh = prog(VEH_VS, VEH_FS);
+
+      // tree mesh: trunk box (part 0) + crown (part 1)
+      const trunk = boxMesh(-0.5, 0.5, -0.5, 0.5, 0, 1), crown = icosphere();
+      const tv = [], tp = [], ti = [];
+      for (const [x, y, z] of trunk.v) { tv.push(x, y, z); tp.push(0); }
+      for (const f of trunk.f) ti.push(...f);
+      for (const [x, y, z] of crown.v) { tv.push(x, y, z); tp.push(1); }
+      for (const f of crown.f) ti.push(...f.map((k) => k + 8));
+      this.treeIdx = ti.length;
+      this.treeVao = gl.createVertexArray(); gl.bindVertexArray(this.treeVao);
+      this.attr(this.tree.a("aPos"), new Float32Array(tv), 3);
+      this.attr(this.tree.a("aPart"), new Float32Array(tp), 1);
+      const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(ti), gl.STATIC_DRAW);
+      this.treeInst = this.attr(this.tree.a("aInst"), new Float32Array(0), 3, 1);
+      gl.bindVertexArray(null); this.treeCount = 0;
+
+      // lamp quad (pool) and points (heads) share the instance buffer
+      this.lampVao = gl.createVertexArray(); gl.bindVertexArray(this.lampVao);
+      this.attr(this.lamp.a("aCorner"), new Float32Array([-1, -1, 1, -1, 1, 1, -1, -1, 1, 1, -1, 1]), 2);
+      this.lampInst = this.attr(this.lamp.a("aInst"), new Float32Array(0), 2, 1);
+      gl.bindVertexArray(null); this.lampCount = 0;
+
+      // vehicle box: x -0.5..0.5 along, y -0.5..0.5 across, z 0..1
+      const vb = boxMesh(-0.5, 0.5, -0.5, 0.5, 0, 1);
+      this.vehVao = gl.createVertexArray(); gl.bindVertexArray(this.vehVao);
+      this.attr(this.veh.a("aPos"), new Float32Array(vb.v.flat()), 3);
+      const vib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, vib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(vb.f.flat()), gl.STATIC_DRAW);
+      this.vehInst = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, this.vehInst);
+      const aI = this.veh.a("aInst"), aS = this.veh.a("aSize");
+      gl.enableVertexAttribArray(aI); gl.vertexAttribPointer(aI, 4, gl.FLOAT, false, 32, 0); gl.vertexAttribDivisor(aI, 1);
+      gl.enableVertexAttribArray(aS); gl.vertexAttribPointer(aS, 4, gl.FLOAT, false, 32, 16); gl.vertexAttribDivisor(aS, 1);
+      gl.bindVertexArray(null);
+
+      // bus models: one VAO per length, instance data x, y, cos, sin | livery, length, articulated, 0
+      this.bus = prog(BUS_VS, BUS_FS);
+      const busVao = (mesh, pg = this.bus) => {
+        const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+        this.attr(pg.a("aPos"), mesh.pos, 3); this.attr(pg.a("aPart"), mesh.part, 1);
+        const inst = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, inst);
+        const aI = pg.a("aInst"), aM = pg.a("aMeta");
+        gl.enableVertexAttribArray(aI); gl.vertexAttribPointer(aI, 4, gl.FLOAT, false, 32, 0); gl.vertexAttribDivisor(aI, 1);
+        gl.enableVertexAttribArray(aM); gl.vertexAttribPointer(aM, 4, gl.FLOAT, false, 32, 16); gl.vertexAttribDivisor(aM, 1);
+        gl.bindVertexArray(null);
+        return { vao, inst, count: mesh.count };
+      };
+      this.busArtGl = busVao(busMesh(BUS_ART_L, true)); this.busSoloGl = busVao(busMesh(BUS_SOLO_L, false));
+      this.tram = prog(BUS_VS, TRAM_FS); this.train = prog(BUS_VS, TRAIN_FS);
+      this.tramGl = busVao(tramMesh(), this.tram); this.trainGl = busVao(trainMesh(), this.train);
+      this.tatra = prog(BUS_VS, TATRA_FS); this.tatraGl = busVao(tatraMesh(), this.tatra);
+      this.trollGl = busVao(busMesh(BUS_SOLO_L, false, true));
+
+      loadPoints("trees.bin",(d, n) => { gl.bindBuffer(gl.ARRAY_BUFFER, this.treeInst); gl.bufferData(gl.ARRAY_BUFFER, d, gl.STATIC_DRAW); this.treeCount = n; map.triggerRepaint(); });
+      loadPoints("lamps.bin", (d, n) => { gl.bindBuffer(gl.ARRAY_BUFFER, this.lampInst); gl.bufferData(gl.ARRAY_BUFFER, d, gl.STATIC_DRAW); this.lampCount = n; map.triggerRepaint(); });
+    },
+    attr(loc, data, size, divisor = 0) {
+      const gl = this.gl, b = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+      if (divisor) gl.vertexAttribDivisor(loc, divisor);
+      return b;
+    },
+    render(gl, args) {
+      const main = args.defaultProjectionData ? args.defaultProjectionData.mainMatrix : args.modelViewProjectionMatrix;
+      const mvp = mul(main, SCENE_MODEL), z = map.getZoom();
+      gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL); gl.disable(gl.CULL_FACE);
+
+      if (this.treeCount && z >= 14) {
+        gl.disable(gl.BLEND); gl.depthMask(true);
+        gl.useProgram(this.tree.p); gl.uniformMatrix4fv(this.tree.u.uMVP, false, mvp); gl.uniform1f(this.tree.u.uNight, night);
+        const cut = window.rideCut; gl.uniform1f(this.tree.u.uCutR, cut ? cut.r : 0);
+        if (cut) { gl.uniform3fv(this.tree.u.uCutA, cut.a); gl.uniform3fv(this.tree.u.uCutB, cut.b); }
+        gl.bindVertexArray(this.treeVao); gl.drawElementsInstanced(gl.TRIANGLES, this.treeIdx, gl.UNSIGNED_SHORT, 0, this.treeCount);
+      }
+
+      tickVehicles();
+      if (vehCount) {
+        gl.disable(gl.BLEND); gl.depthMask(true);
+        gl.useProgram(this.veh.p); gl.uniformMatrix4fv(this.veh.u.uMVP, false, mvp); gl.uniform1f(this.veh.u.uNight, night); gl.uniform3fv(this.veh.u["uPal[0]"], PAL_RGB);
+        gl.bindVertexArray(this.vehVao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, this.vehInst); gl.bufferData(gl.ARRAY_BUFFER, vehBuf.subarray(0, vehCount * 8), gl.DYNAMIC_DRAW);
+        gl.drawElementsInstanced(gl.TRIANGLES, 36, gl.UNSIGNED_SHORT, 0, vehCount);
+      }
+      if (busArt.n || busSolo.n || trollSet.n) {
+        gl.disable(gl.BLEND); gl.depthMask(true);
+        gl.useProgram(this.bus.p); gl.uniformMatrix4fv(this.bus.u.uMVP, false, mvp); gl.uniform1f(this.bus.u.uNight, night); gl.uniform3fv(this.bus.u["uLiv[0]"], LIVERY);
+        for (const [set, g] of [[busArt, this.busArtGl], [busSolo, this.busSoloGl], [trollSet, this.trollGl]]) {
+          if (!set.n) continue;
+          gl.bindVertexArray(g.vao);
+          gl.bindBuffer(gl.ARRAY_BUFFER, g.inst); gl.bufferData(gl.ARRAY_BUFFER, set.buf.subarray(0, set.n * 8), gl.DYNAMIC_DRAW);
+          gl.drawArraysInstanced(gl.TRIANGLES, 0, g.count, set.n);
+        }
+      }
+      for (const [set, pg, g] of [[tramSet, this.tram, this.tramGl], [tatraSet, this.tatra, this.tatraGl], [trainSet, this.train, this.trainGl]]) {
+        if (!set.n) continue;
+        gl.disable(gl.BLEND); gl.depthMask(true);
+        gl.useProgram(pg.p); gl.uniformMatrix4fv(pg.u.uMVP, false, mvp); gl.uniform1f(pg.u.uNight, night);
+        gl.bindVertexArray(g.vao);
+        gl.bindBuffer(gl.ARRAY_BUFFER, g.inst); gl.bufferData(gl.ARRAY_BUFFER, set.buf.subarray(0, set.n * 8), gl.DYNAMIC_DRAW);
+        gl.drawArraysInstanced(gl.TRIANGLES, 0, g.count, set.n);
+      }
+
+      if (this.lampCount && night && z >= 13) {
+        gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE); gl.depthMask(false);
+        gl.useProgram(this.lamp.p); gl.uniformMatrix4fv(this.lamp.u.uMVP, false, mvp);
+        gl.bindVertexArray(this.lampVao);
+        gl.uniform1f(this.lamp.u.uPool, 1); gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, this.lampCount);
+        gl.uniform1f(this.lamp.u.uPool, 0); gl.drawArraysInstanced(gl.POINTS, 0, 1, this.lampCount);
+        gl.depthMask(true); gl.disable(gl.BLEND);
+      }
+      gl.bindVertexArray(null);
+      if (vehicles.size) map.triggerRepaint(); // keep vehicles gliding
+    },
+  };
+
+  async function loadPoints(file, done) {
+    try {
+      const buf = await (await fetch(`/3d/data/${file}`)).arrayBuffer(), dv = new DataView(buf);
+      const n = dv.getUint32(4, true), stride = dv.getUint32(8, true);
+      // the files use the same origin as this page; if not, shift their points into ours
+      const fx = dv.getFloat64(16, true), fy = dv.getFloat64(24, true), fm = dv.getFloat64(32, true);
+      const d = new Float32Array(buf, 40, n * stride);
+      if (Math.abs(fx - X0) > 1e-12 || Math.abs(fy - Y0) > 1e-12 || Math.abs(fm - METRE) > 1e-15) {
+        for (let i = 0; i < n; i++) { d[i * stride] = (fx + d[i * stride] * fm - X0) / METRE; d[i * stride + 1] = -((fy - d[i * stride + 1] * fm) - Y0) / METRE; }
+      }
+      done(d, n);
+    } catch (e) { console.warn("3d points", file, e); }
+  }
+
+  // ---------- live vehicles: poll the app's feed, drive along the route between fixes ----------
+  // Each fix is snapped onto the line's route shape (from the timetable data), and the vehicle then drives
+  // along that shape to it at a steady speed, so it follows bends and corners instead of cutting across
+  // them, and always faces along the road. Where no shape fits, it glides straight, facing where it goes.
+  const vehicles = new Map();
+  const tatraSet = { buf: new Float32Array(0), n: 0 }, trollSet = { buf: new Float32Array(0), n: 0 };
+  const busArt = { buf: new Float32Array(0), n: 0 }, busSolo = { buf: new Float32Array(0), n: 0 };
+  let vehBuf = new Float32Array(0), vehCount = 0, lastLabels = 0;
+  const POLL = 10000;
+
+  let SHAPES = null; // { shp: [{ a: xy, c: cumulative metres, n, len, box }], lines, rail }
+  fetch("/3d/data/shapes.json").then((r) => r.json()).then((j) => {
+    if (Math.abs(j.origin[0] - X0) > 1e-12 || Math.abs(j.origin[1] - Y0) > 1e-12) console.warn("shapes.json uses another origin");
+    const shp = j.shapes.map((d) => {
+      const n = d.length / 2, a = new Float64Array(d.length), c = new Float64Array(n);
+      let x = 0, y = 0, x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+      for (let i = 0; i < n; i++) {
+        x += d[2 * i]; y += d[2 * i + 1]; a[2 * i] = x; a[2 * i + 1] = y;
+        c[i] = i ? c[i - 1] + Math.hypot(x - a[2 * i - 2], y - a[2 * i - 1]) : 0;
+        if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+      }
+      return { a, c, n, len: c[n - 1], box: [x0, y0, x1, y1] };
+    });
+    SHAPES = { shp, lines: j.lines, rail: j.rail.map((k) => [k, 0]) };
+    // every route as a line on the map, coloured by mode (rail on top, then trams, then buses)
+    const kindOf = new Map(), RANK = { bus: 1, county: 0, tartu: 1, troll: 2, tram: 3, train: 4 }, W = { train: 0.7, tram: 1.2, troll: 1, bus: 0.9, county: 0.55, tartu: 0.9 };
+    for (const [key, list] of Object.entries(j.lines)) { const t = key.split("|")[0]; for (const [k] of list) if (!kindOf.has(k) || RANK[t] > RANK[kindOf.get(k)]) kindOf.set(k, t); }
+    const feats = [];
+    for (const [k, t] of kindOf) {
+      const sh = shp[k], coords = [];
+      for (let i = 0; i < sh.n; i++) { const m = new maplibregl.MercatorCoordinate(X0 + sh.a[2 * i] * METRE, Y0 - sh.a[2 * i + 1] * METRE).toLngLat(); coords.push([+m.lng.toFixed(6), +m.lat.toFixed(6)]); }
+      feats.push({ type: "Feature", properties: { color: PAL[TYPES[t][0]], rank: RANK[t], w: W[t] }, geometry: { type: "LineString", coordinates: coords } });
+    }
+    const put = () => map.getSource("routes")?.setData({ type: "FeatureCollection", features: feats });
+    if (map.isStyleLoaded()) put(); else map.once("load", put);
+    for (const s of vehicles.values()) s.cands = null;
+  }).catch((e) => console.warn("shapes", e));
+
+  function nearestOn(sh, x, y, lo = -Infinity, hi = Infinity) {
+    const a = sh.a, c = sh.c;
+    let bd = Infinity, ba = 0, bx = 0, by = 0;
+    for (let i = 1; i < sh.n; i++) {
+      if (c[i] < lo || c[i - 1] > hi) continue;
+      const ax = a[2 * i - 2], ay = a[2 * i - 1], dx = a[2 * i] - ax, dy = a[2 * i + 1] - ay, L2 = dx * dx + dy * dy;
+      const t = L2 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / L2)) : 0;
+      const px = ax + dx * t, py = ay + dy * t, d = (px - x) ** 2 + (py - y) ** 2;
+      if (d < bd) { bd = d; ba = c[i - 1] + (c[i] - c[i - 1]) * t; bx = px; by = py; }
+    }
+    return { d: Math.sqrt(bd), along: ba, x: bx, y: by };
+  }
+  function pointOn(sh, along) {
+    const c = sh.c, a = sh.a;
+    along = Math.max(0, Math.min(sh.len, along));
+    let lo = 0, hi = sh.n - 1;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (c[m] <= along) lo = m; else hi = m; }
+    const t = c[hi] > c[lo] ? (along - c[lo]) / (c[hi] - c[lo]) : 0;
+    return [a[2 * lo] + (a[2 * hi] - a[2 * lo]) * t, a[2 * lo + 1] + (a[2 * hi + 1] - a[2 * lo + 1]) * t];
+  }
+  // A vehicle whose middle is at `along` faces from its rear axle to its front axle, both on the route,
+  // so it swings through bends the way a real one does.
+  function headingOn(sh, along, L) {
+    const r = pointOn(sh, along - L * 0.35), f = pointOn(sh, along + L * 0.35);
+    return Math.hypot(f[0] - r[0], f[1] - r[1]) < 0.5 ? null : Math.atan2(f[0] - r[0], f[1] - r[1]);
+  }
+  const angDiff = (a, b) => Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b)));
+
+  function vehLen(s) {
+    if (s.type === "tram") return s.tatra ? TATRA_L : TRAM_L;
+    if (s.type === "train") return TRAIN_L;
+    if (s.type === "bus") return s.art ? BUS_ART_L : BUS_SOLO_L;
+    return BUS_SOLO_L;
+  }
+  function candidates(s) {
+    if (!SHAPES) return null;
+    const list = s.type === "train" ? SHAPES.rail : SHAPES.lines[`${s.type}|${s.line}`] || [];
+    // bus size: the timetable says which trips run articulated buses; until a shape is matched, use the line's share
+    if (s.type === "bus" && list.length && s.artShape == null) s.art = list.reduce((t, [, a]) => t + a, 0) / list.length >= 0.5;
+    return list;
+  }
+  // The point on this vehicle's line nearest to a fix (and facing the way the feed says it goes).
+  function snap(s, x, y, h) {
+    if (!s.cands) s.cands = candidates(s);
+    if (!s.cands || !s.cands.length) return null;
+    const tol = s.type === "train" ? 60 : 35;
+    if (s.on) { // keep to the shape it is on while the fix is a little further along it
+      const sh = SHAPES.shp[s.on.k], p = nearestOn(sh, x, y, s.on.along - 60, s.on.along + 2000);
+      if (p.d < tol) return { k: s.on.k, art: s.on.art, ...p };
+    }
+    let best = null;
+    for (const [k, art] of s.cands) {
+      const sh = SHAPES.shp[k], b = sh.box;
+      if (x < b[0] - tol || x > b[2] + tol || y < b[1] - tol || y > b[3] + tol) continue;
+      const p = nearestOn(sh, x, y);
+      if (p.d >= tol) continue;
+      let score = p.d;
+      const dir = h == null ? null : headingOn(sh, p.along, 10);
+      if (dir != null && angDiff(dir, h) > 1.75) score += 500; // same street, other direction
+      if (!best || score < best.score) best = { k, art, score, ...p };
+    }
+    return best && best.score < 500 ? best : null;
+  }
+
+  // where the vehicle is drawn now: [x, y, heading, along-or-null]
+  function current(s, now) {
+    const e = Math.min(1, (now - s.t0) / s.dur);
+    let x, y, h, along = null;
+    if (s.path) {
+      const sh = SHAPES.shp[s.path.k];
+      along = s.path.a0 + (s.path.a1 - s.path.a0) * e;
+      [x, y] = pointOn(sh, along);
+      h = headingOn(sh, along, vehLen(s)) ?? s.h0;
+    } else { x = s.x0 + (s.x1 - s.x0) * e; y = s.y0 + (s.y1 - s.y0) * e; h = s.hLine; }
+    // turn into a new direction over a second rather than snapping round
+    const k = Math.min(1, (now - s.t0) / 1200);
+    let dh = h - s.h0; dh = Math.atan2(Math.sin(dh), Math.cos(dh));
+    return [x, y, s.h0 + dh * k, along];
+  }
+
+  function place(s, fix, x, y, h) { // no glide: appear right there
+    s.t0 = 0; s.dur = 1;
+    if (fix) { s.path = { k: fix.k, a0: fix.along, a1: fix.along }; s.h0 = headingOn(SHAPES.shp[fix.k], fix.along, vehLen(s)) ?? h ?? 0; }
+    else { s.path = null; s.x0 = s.x1 = x; s.y0 = s.y1 = y; s.h0 = s.hLine = h ?? 0; }
+  }
+  function retarget(s, fix, x, y, h, now) {
+    const [cx, cy, ch, calong] = current(s, now);
+    const tx = fix ? fix.x : x, ty = fix ? fix.y : y, chord = Math.hypot(tx - cx, ty - cy);
+    if (chord > 600) { place(s, fix, x, y, h); return; } // re-routed or reappeared: don't slide across town
+    // glide for about as long as fixes take to arrive, so the vehicle is still moving when the next one comes
+    s.h0 = ch; s.t0 = now; s.dur = Math.max(4000, Math.min(30000, s.gap * 1.1));
+    if (fix) {
+      let a0 = null;
+      if (s.path && s.path.k === fix.k) a0 = calong;
+      else { const p = nearestOn(SHAPES.shp[fix.k], cx, cy, fix.along - 500, fix.along + 60); if (p.d < 15) a0 = p.along; }
+      if (a0 != null) {
+        let a1 = fix.along;
+        if (a1 < a0 && a0 - a1 < 40) a1 = a0;                 // GPS jitter backwards: wait rather than reverse
+        if (a1 >= a0 && a1 - a0 < chord * 2.5 + 60) { s.path = { k: fix.k, a0, a1 }; return; }
+      }
+    }
+    s.path = null; s.x0 = cx; s.y0 = cy;
+    if (chord < 3) { s.x1 = cx; s.y1 = cy; s.hLine = ch; return; } // standing still: ignore GPS wobble
+    s.x1 = tx; s.y1 = ty; s.hLine = Math.atan2(tx - cx, ty - cy);
+  }
+
+  async function pollVehicles() {
+    try {
+      const j = await (await fetch("/api/vehicles", { cache: "no-store" })).json();
+      const now = performance.now(), seen = new Set();
+      for (const v of j.vehicles) {
+        if (!TYPES[v.type] || v.lat == null) continue;
+        seen.add(v.id);
+        const [x, y] = toLocal(v.lon, v.lat), h = v.heading == null ? null : v.heading * Math.PI / 180;
+        const raw = { lat: v.lat, lon: v.lon, heading: v.heading, dest: v.dest || "", start: v.start || "" };
+        let s = vehicles.get(v.id);
+        if (!s) {
+          s = { id: v.id, type: v.type, line: v.line, raw, gap: POLL, fixAt: now, fx: x, fy: y, kmh: v.speed ?? null, on: null,
+                tatra: v.type === "tram" && Number(v.id) < 500 };
+          vehicles.set(v.id, s);
+          const fix = snap(s, x, y, h);
+          if (fix) { s.on = { k: fix.k, along: fix.along, art: fix.art }; if (s.type === "bus") { s.art = fix.art >= 0.5; s.artShape = fix.k; } }
+          place(s, fix, x, y, h);
+          continue;
+        }
+        if (s.line !== v.line || s.type !== v.type) { s.cands = null; s.on = null; s.artShape = null; }
+        Object.assign(s, { type: v.type, line: v.line, raw });
+        if (v.speed != null) s.kmh = v.speed;
+        if (Math.hypot(x - s.fx, y - s.fy) < 0.5) { if (now - s.fixAt > 25000 && v.speed == null) s.kmh = 0; continue; } // same fix again
+        const fix = snap(s, x, y, h);
+        // speed: route distance since the last new fix, over the time between them (the feed has none for city lines)
+        const dt = (now - s.fixAt) / 1000;
+        if (v.speed == null && dt > 2) {
+          const dist = fix && s.on && fix.k === s.on.k && fix.along >= s.on.along ? fix.along - s.on.along : Math.hypot(x - s.fx, y - s.fy);
+          const kmh = Math.min(s.type === "train" ? 160 : 90, (dist / dt) * 3.6);
+          s.kmh = s.kmh == null ? kmh : s.kmh * 0.4 + kmh * 0.6;
+        }
+        s.gap = s.gap * 0.7 + Math.min(30000, now - s.fixAt) * 0.3;
+        s.fixAt = now; s.fx = x; s.fy = y;
+        retarget(s, fix, x, y, h, now);
+        s.on = fix ? { k: fix.k, along: fix.along, art: fix.art } : null;
+        if (fix && s.type === "bus") { s.art = fix.art >= 0.5; s.artShape = fix.k; }
+      }
+      for (const id of vehicles.keys()) if (!seen.has(id)) vehicles.delete(id);
+      map.triggerRepaint();
+    } catch (e) { console.warn("vehicles", e); }
+    setTimeout(pollVehicles, document.hidden ? 30000 : POLL);
+  }
+
+  function tickVehicles() {
+    const now = performance.now();
+    const need = vehicles.size * 8 + 512;
+    for (const set of [busArt, busSolo, tramSet, tatraSet, trainSet, trollSet]) { if (set.buf.length < need) set.buf = new Float32Array(need); set.n = 0; }
+    if (vehBuf.length < need) vehBuf = new Float32Array(need);
+    let i = 0; const feats = [];
+    const doLabels = now - lastLabels > 250;
+    for (const s of vehicles.values()) {
+      const [x, y, h] = current(s, now), t = TYPES[s.type], c = Math.cos(h), sn = Math.sin(h);
+      if (s.type === "bus") (s.art ? busArt : busSolo).buf.set([x, y, c, sn, 0, s.art ? BUS_ART_L : BUS_SOLO_L, s.art ? 1 : 0, 0], (s.art ? busArt.n++ : busSolo.n++) * 8);
+      else if (s.type === "troll") trollSet.buf.set([x, y, c, sn, 0, BUS_SOLO_L, 0, 0], trollSet.n++ * 8);
+      else if (s.type === "tram") (s.tatra ? tatraSet : tramSet).buf.set([x, y, c, sn, 0, vehLen(s), 1, 0], (s.tatra ? tatraSet.n++ : tramSet.n++) * 8);
+      else if (s.type === "train") trainSet.buf.set([x, y, c, sn, 0, TRAIN_L, 1, 0], trainSet.n++ * 8);
+      else if (s.type === "county" || s.type === "tartu") busSolo.buf.set([x, y, c, sn, s.type === "county" ? 1 : 2, BUS_SOLO_L, 0, 0], busSolo.n++ * 8);
+      else { vehBuf.set([x, y, c, sn, t[1], t[2], t[3], t[0]], i * 8); i++; }
+      if (doLabels) {
+        const m = new maplibregl.MercatorCoordinate(X0 + x * METRE, Y0 - y * METRE).toLngLat();
+        feats.push({ type: "Feature", geometry: { type: "Point", coordinates: [m.lng, m.lat] }, properties: { line: s.line, color: PAL[t[0]] } });
+      }
+    }
+    vehCount = i;
+    if (doLabels) { lastLabels = now; map.getSource("veh")?.setData({ type: "FeatureCollection", features: feats }); }
+  }
+  map.on("load", pollVehicles);
+</script>
+<script>
+  // ---------- Ride along: the camera follows one vehicle, the panel tells where it is on its trip ----------
+  const KIND = {
+    tram: { name: "Tram", op: "Tallinna Transport" },
+    bus: { name: "Bus", op: "Tallinna Transport" },
+    troll: { name: "Trolleybus", op: "Tallinna Transport" },
+    county: { name: "Harju county bus", op: "Põhja-Eesti ÜTK" },
+    tartu: { name: "Tartu bus", op: "Tartu city lines" },
+    train: { name: "Train", op: "Elron" },
+  };
+  const ride = { id: null, view: "behind", trip: null, cam: null, last: 0, tripAt: 0, tripSeq: 0 };
+  const $r = (id) => document.getElementById(id);
+  const hhmm = (ms) => new Date(ms).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Tallinn" });
+  const localToLngLat = (x, y) => new maplibregl.MercatorCoordinate(X0 + x * METRE, Y0 - y * METRE).toLngLat();
+  // the vehicle card at the bottom of the panel: what is drawn, and where that comes from
+  function vehicleCard(s) {
+    const num = /^\d+$/.test(s.id) ? s.id : null;
+    const c = { title: "", sub: KIND[s.type]?.op || "", rows: [], note: "" };
+    switch (s.type) {
+      case "tram":
+        if (s.tatra) Object.assign(c, { title: "Tatra KT4", rows: [["Manufacturer", "ČKD Tatra"], ["Built", "1979–1990"], ["Length", "18 m, two sections"]], note: "Tallinn's trams numbered below 500 are the older Tatras." });
+        else Object.assign(c, { title: "CAF Urbos", rows: [["Manufacturer", "CAF"], ["Length", "32 m"]], note: "Tallinn's trams numbered 500 and up are CAF Urbos." });
+        break;
+      case "bus": Object.assign(c, { title: s.art ? "Articulated bus" : "Standard bus", rows: [["Length", s.art ? "18 m" : "12 m"]],
+        note: `The timetable runs this trip with ${s.art ? "an articulated" : "a standard 12 m"} bus. Make and model are not in the live data.` }); break;
+      case "troll": Object.assign(c, { title: "Trolleybus", rows: [["Length", "12 m"]] }); break;
+      case "train": Object.assign(c, { title: "Stadler FLIRT", rows: [["Manufacturer", "Stadler"], ["Train number", s.line]], note: "Drawn as a 3-car set; the live data does not say how many cars run." }); break;
+      default: Object.assign(c, { title: "Bus", rows: [["Length", "12 m"]] });
+    }
+    if (num && s.type !== "train") c.sub += `, number ${num}`;
+    c.note = (c.note ? c.note + " " : "") + "Position: live GPS about every 10 s; in between, the vehicle drives along its route.";
+    return c;
+  }
+  const esc = (t) => String(t ?? "").replace(/[&<>"]/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[m]));
+
+  // ---------- the hero: the vehicle's own 3D model, drawn once in a small canvas at the top of the panel ----------
+  const hero = { gl: null, key: "" };
+  function drawHero(s) {
+    const key = s.type + (s.type === "bus" ? (s.art ? "A" : "S") : s.type === "tram" ? (s.tatra ? "T" : "C") : "");
+    if (key === hero.key) return;
+    hero.key = key;
+    const cv = $r("rHero"), dpr = Math.min(2, devicePixelRatio || 1);
+    cv.width = cv.clientWidth * dpr; cv.height = cv.clientHeight * dpr;
+    const gl = hero.gl || (hero.gl = cv.getContext("webgl2", { antialias: true, premultipliedAlpha: false, alpha: true }));
+    if (!gl) return;
+    const mk = (t, src) => { const sh = gl.createShader(t); gl.shaderSource(sh, src); gl.compileShader(sh); return sh; };
+    const fs = s.type === "tram" ? (s.tatra ? TATRA_FS : TRAM_FS) : s.type === "train" ? TRAIN_FS : BUS_FS;
+    const p = gl.createProgram(); gl.attachShader(p, mk(gl.VERTEX_SHADER, BUS_VS)); gl.attachShader(p, mk(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p);
+    if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { console.warn(gl.getProgramInfoLog(p)); return; }
+    const L = vehLen(s);
+    const mesh = s.type === "tram" ? (s.tatra ? tatraMesh() : tramMesh()) : s.type === "train" ? trainMesh()
+      : s.type === "troll" ? busMesh(BUS_SOLO_L, false, true) : busMesh(s.type === "bus" && s.art ? BUS_ART_L : BUS_SOLO_L, s.type === "bus" && s.art);
+    gl.useProgram(p);
+    const buf = (loc, data, n) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, n, gl.FLOAT, false, 0, 0); };
+    const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+    buf(gl.getAttribLocation(p, "aPos"), mesh.pos, 3); buf(gl.getAttribLocation(p, "aPart"), mesh.part, 1);
+    // one vehicle at the origin facing +x (heading 90°): the same instance inputs the map uses, as constants
+    const livery = s.type === "county" ? 1 : s.type === "tartu" ? 2 : 0;
+    gl.vertexAttrib4f(gl.getAttribLocation(p, "aInst"), 0, 0, 0, 1);
+    gl.vertexAttrib4f(gl.getAttribLocation(p, "aMeta"), livery, L, s.type === "bus" && s.art ? 1 : 0, 0);
+    // a three-quarter view from the front left, framed to the vehicle's length
+    const aspect = cv.width / cv.height, fov = 22 * Math.PI / 180, dir = [0.42, -1, 0.3], dl = Math.hypot(...dir);
+    const fitW = (L * 0.55) / Math.tan(Math.atan(Math.tan(fov / 2) * aspect)), fitH = 2.6 / Math.tan(fov / 2);
+    const d = Math.max(fitW, fitH) * 1.38, tgt = [0, 0, 1.6], eye = dir.map((v, i) => tgt[i] + (v / dl) * d);
+    const f = 1 / Math.tan(fov / 2), n = 1, far = d * 3;
+    const P = [f / aspect, 0, 0, 0, 0, f, 0, 0, 0, 0, (far + n) / (n - far), -1, 0, 0, (2 * far * n) / (n - far), 0];
+    const sub = (a, b) => a.map((v, i) => v - b[i]), cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    const norm = (a) => { const l = Math.hypot(...a); return a.map((v) => v / l); }, dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const zf = norm(sub(eye, tgt)), xr = norm(cross([0, 0, 1], zf)), yu = cross(zf, xr);
+    const V = [xr[0], yu[0], zf[0], 0, xr[1], yu[1], zf[1], 0, xr[2], yu[2], zf[2], 0, -dot(xr, eye), -dot(yu, eye), -dot(zf, eye), 1];
+    gl.uniformMatrix4fv(gl.getUniformLocation(p, "uMVP"), false, mul(P, V));
+    gl.uniform1f(gl.getUniformLocation(p, "uNight"), 0);
+    const liv = gl.getUniformLocation(p, "uLiv[0]"); if (liv) gl.uniform3fv(liv, LIVERY);
+    gl.viewport(0, 0, cv.width, cv.height); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE);
+    gl.drawArrays(gl.TRIANGLES, 0, mesh.count);
+  }
+
+  // ---------- service messages for the followed line (Tallinna Transport's notices) ----------
+  let alertsCache = { at: 0, list: [] };
+  async function lineAlerts(s) {
+    if (Date.now() - alertsCache.at > 5 * 60000) {
+      try { alertsCache = { at: Date.now(), list: (await (await fetch("/api/alerts")).json()).alerts || [] }; } catch { alertsCache.at = Date.now(); }
+    }
+    return alertsCache.list.filter((a) => (a.lines || []).some((l) => l.type === s.type && l.line === s.line));
+  }
+  async function renderAlerts(s) {
+    const list = await lineAlerts(s);
+    if (ride.id !== s.id) return;
+    $r("rMsgsBox").hidden = !list.length;
+    $r("rMsgsSum").textContent = `${list.length} service message${list.length === 1 ? "" : "s"}`;
+    $r("rMsgs").innerHTML = list.map((a) => `<div class="msg"><b>${esc(a.title)}</b>${esc(a.text).replace(/\n+/g, "<br>")}${(a.links || []).map((l) => ` <a href="${esc(l.href || l.url)}" target="_blank" rel="noopener">${esc(l.text || "More")}</a>`).join("")}</div>`).join("");
+  }
+
+  // ---- aircraft (far view only). Positions are dead-reckoned between polls; the height is drawn by lifting
+  // the plane on screen above its ground point, so it reads as flying at any pitch. ----
+  const planes = new Map(); let planeAt = 0;
+  async function pollPlanes() {
+    if (document.hidden || map.getZoom() >= 12) return;
+    try {
+      const j = await (await fetch("/api/station?planes=1", { cache: "no-store" })).json(), seen = new Set(), now = Date.now();
+      for (const p of j.planes) {
+        seen.add(p.id);
+        const o = planes.get(p.id) || { trail: [] };
+        Object.assign(o, p, { at: now - p.age * 1000 });
+        const last = o.trail[o.trail.length - 1];
+        if (!last || Math.hypot(last[0] - p.lon, last[1] - p.lat) > 0.002) o.trail.push([p.lon, p.lat, p.alt ?? 0]);
+        if (o.trail.length > 120) o.trail.shift();
+        planes.set(p.id, o);
+      }
+      for (const id of planes.keys()) if (!seen.has(id)) planes.delete(id);
+      planeAt = now; drawPlanes();
+    } catch {}
+  }
+  function planePos(o, now) { // straight-line extrapolation along the track, for at most 30 s
+    if (o.kmh == null || o.track == null) return [o.lon, o.lat];
+    const t = Math.min(30, (now - o.at) / 1000), d = o.kmh / 3.6 * t, a = o.track * Math.PI / 180;
+    return [o.lon + d * Math.sin(a) / (111320 * Math.cos(o.lat * Math.PI / 180)), o.lat + d * Math.cos(a) / 110540];
+  }
+  function lift(lngLat, alt) { // the screen point `alt` metres above a ground point, back on the map plane
+    const p = map.project(lngLat), mpp = 40075016.7 * Math.cos(lngLat[1] * Math.PI / 180) / (512 * 2 ** map.getZoom());
+    const up = Math.min(160, (alt || 0) / mpp * Math.sin(map.getPitch() * Math.PI / 180));
+    const q = map.unproject([p.x, Math.max(4, p.y - up)]); return [q.lng, q.lat];
+  }
+  function drawPlanes() {
+    if (!planes.size || map.getZoom() >= 12) return;
+    const now = Date.now(), pts = [], lines = [];
+    for (const o of planes.values()) {
+      const g = planePos(o, now), air = lift(g, o.alt);
+      pts.push({ type: "Feature", properties: { id: o.id, call: o.call || o.reg || "", rot: o.track ?? 0 }, geometry: { type: "Point", coordinates: air } });
+      lines.push({ type: "Feature", properties: { k: "ground" }, geometry: { type: "Point", coordinates: g } });
+      lines.push({ type: "Feature", properties: { k: "stem" }, geometry: { type: "LineString", coordinates: [g, air] } });
+      if (o.trail.length) lines.push({ type: "Feature", properties: { k: "trail", sel: o.id === fly.id }, geometry: { type: "LineString", coordinates: [...o.trail.map((t) => lift([t[0], t[1]], t[2])), air] } });
+    }
+    map.getSource("planes")?.setData({ type: "FeatureCollection", features: pts });
+    map.getSource("planeLines")?.setData({ type: "FeatureCollection", features: lines });
+  }
+  setInterval(pollPlanes, 10000); setInterval(drawPlanes, 1000);
+  map.on("load", () => setTimeout(pollPlanes, 1500));
+  let planeRaf = 0; map.on("move", () => { if (!planeRaf) planeRaf = requestAnimationFrame(() => { planeRaf = 0; drawPlanes(); }); });
+  map.on("zoomend", () => {
+    if (map.getZoom() < 12) { if (Date.now() - planeAt > 10000) pollPlanes(); return; }
+    // zoomed in to the city: drop the plane layers' data so nothing is kept on the GPU, and forget stale trails
+    if (planes.size) { planes.clear(); for (const id of ["planes", "planeLines"]) map.getSource(id)?.setData({ type: "FeatureCollection", features: [] }); }
+  });
+  // ---- following a plane: panel with route, progress, height/speed/heading, and a chase camera ----
+  const fly = { id: null, view: "behind", info: null, brg: null };
+  const AC = { A319: "A319", A320: "A320", A321: "A321", A20N: "A320neo", A21N: "A321neo", A332: "A330-200", A333: "A330-300", A339: "A330-900neo", A359: "A350-900", A35K: "A350-1000",
+    A388: "A380-800", B737: "737-700", B738: "737-800", B739: "737-900", B38M: "737 MAX 8", B39M: "737 MAX 9", B744: "747-400", B748: "747-8", B752: "757-200", B763: "767-300",
+    B772: "777-200", B77W: "777-300ER", B77L: "777-200LR", B788: "787-8", B789: "787-9", B78X: "787-10", E170: "E170", E175: "E175", E190: "E190", E195: "E195", E290: "E190-E2",
+    E295: "E195-E2", BCS1: "A220-100", BCS3: "A220-300", AT72: "ATR 72", AT75: "ATR 72-500", AT76: "ATR 72-600", AT45: "ATR 42-500", DH8D: "Dash 8 Q400", CRJ9: "CRJ900", CRJ7: "CRJ700",
+    SF34: "Saab 340", SB20: "Saab 2000", C56X: "Citation Excel", C68A: "Citation Latitude", GLF6: "Gulfstream G650", PC12: "PC-12", B350: "King Air 350" };
+  const MAKER = (t) => /^(A|BCS)/.test(t) ? "Airbus" : /^B7|^B3/.test(t) ? "Boeing" : /^E1|^E2|^E7/.test(t) ? "Embraer" : /^AT/.test(t) ? "ATR" : /^DH8/.test(t) ? "De Havilland"
+    : /^CRJ/.test(t) ? "Bombardier" : /^SF|^SB/.test(t) ? "Saab" : /^C[0-9]/.test(t) ? "Cessna" : /^GLF/.test(t) ? "Gulfstream" : /^PC/.test(t) ? "Pilatus" : /^B3/.test(t) ? "Beechcraft" : null;
+  const acName = (t) => t ? (MAKER(t) ? `${MAKER(t) === "Bombardier" && AC[t]?.startsWith("A220") ? "Airbus" : MAKER(t)} ${AC[t] || t}` : t) : null;
+  const gc = (a, b) => { const R = 6371, r = Math.PI / 180, dl = (b[1] - a[1]) * r, dn = (b[0] - a[0]) * r;
+    const h = Math.sin(dl / 2) ** 2 + Math.cos(a[1] * r) * Math.cos(b[1] * r) * Math.sin(dn / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); };
+
+  function drawPlaneHero() { // a side view of a generic white airliner, nose to the right
+    const c = $r("fHero"), dpr = devicePixelRatio || 1, W = c.clientWidth, H = c.clientHeight;
+    c.width = W * dpr; c.height = H * dpr; const g = c.getContext("2d"); g.scale(dpr, dpr); g.clearRect(0, 0, W, H);
+    const L = Math.min(W * 0.78, 290, H * 2.2), x0 = (W - L) / 2, R = L * 0.055, y = H * 0.08 + R * 4.3;
+    g.fillStyle = "rgba(0,0,0,0.35)"; g.beginPath(); g.ellipse(W / 2, Math.min(H - 6, y + R * 3.2), L * 0.42, 5, 0, 0, 7); g.fill();
+    const body = g.createLinearGradient(0, y - R, 0, y + R); body.addColorStop(0, "#ffffff"); body.addColorStop(0.6, "#e8ecf2"); body.addColorStop(1, "#b9c1cc");
+    // far wing and tailplane (behind the body)
+    g.fillStyle = "#a9b2bf";
+    g.beginPath(); g.moveTo(x0 + L * 0.42, y); g.lineTo(x0 + L * 0.3, y - R * 1.6); g.lineTo(x0 + L * 0.36, y - R * 1.6); g.lineTo(x0 + L * 0.56, y); g.fill();
+    g.beginPath(); g.moveTo(x0 + L * 0.06, y - R * 0.6); g.lineTo(x0 + L * 0.0, y - R * 1.5); g.lineTo(x0 + L * 0.05, y - R * 1.5); g.lineTo(x0 + L * 0.14, y - R * 0.6); g.fill();
+    // fuselage
+    g.fillStyle = body; g.beginPath(); g.moveTo(x0 + L * 0.02, y - R * 0.55); g.lineTo(x0 + L * 0.86, y - R);
+    g.quadraticCurveTo(x0 + L * 1.0, y - R * 0.9, x0 + L, y + R * 0.15); g.quadraticCurveTo(x0 + L * 0.98, y + R, x0 + L * 0.86, y + R);
+    g.lineTo(x0 + L * 0.2, y + R); g.quadraticCurveTo(x0 + L * 0.06, y + R * 0.6, x0 + L * 0.02, y - R * 0.2); g.closePath(); g.fill();
+    // fin
+    g.beginPath(); g.moveTo(x0 + L * 0.03, y - R * 0.55); g.lineTo(x0 + L * 0.0, y - R * 4.2); g.lineTo(x0 + L * 0.07, y - R * 4.2); g.lineTo(x0 + L * 0.2, y - R * 0.8); g.closePath();
+    g.fillStyle = "#f4f6f9"; g.fill(); g.fillStyle = getComputedStyle($r("fly")).getPropertyValue("--lc"); g.globalAlpha = 0.9;
+    g.beginPath(); g.moveTo(x0 + L * 0.005, y - R * 3.3); g.lineTo(x0 + L * 0.0, y - R * 4.2); g.lineTo(x0 + L * 0.07, y - R * 4.2); g.lineTo(x0 + L * 0.105, y - R * 3.3); g.fill(); g.globalAlpha = 1;
+    // windows and cockpit
+    g.fillStyle = "#4a5566"; for (let k = 0.24; k < 0.86; k += 0.018) { g.beginPath(); g.arc(x0 + L * k, y - R * 0.28, R * 0.13, 0, 7); g.fill(); }
+    g.fillStyle = "#2b3442"; g.beginPath(); g.moveTo(x0 + L * 0.925, y - R * 0.55); g.lineTo(x0 + L * 0.965, y - R * 0.45); g.lineTo(x0 + L * 0.96, y - R * 0.2); g.lineTo(x0 + L * 0.92, y - R * 0.25); g.fill();
+    // near wing, engine, tailplane
+    g.fillStyle = "#d5dbe3"; g.beginPath(); g.moveTo(x0 + L * 0.4, y + R * 0.3); g.lineTo(x0 + L * 0.6, y + R * 0.3); g.lineTo(x0 + L * 0.36, y + R * 2.4); g.lineTo(x0 + L * 0.3, y + R * 2.4); g.fill();
+    const eng = g.createLinearGradient(0, y + R * 0.7, 0, y + R * 2); eng.addColorStop(0, "#f2f4f7"); eng.addColorStop(1, "#9aa3b0");
+    g.fillStyle = eng; g.beginPath(); g.roundRect(x0 + L * 0.47, y + R * 0.75, L * 0.11, R * 1.15, R * 0.55); g.fill();
+    g.fillStyle = "#39424f"; g.beginPath(); g.ellipse(x0 + L * 0.58, y + R * 1.32, R * 0.16, R * 0.5, 0, 0, 7); g.fill();
+    g.fillStyle = "#d5dbe3"; g.beginPath(); g.moveTo(x0 + L * 0.05, y - R * 0.1); g.lineTo(x0 + L * 0.15, y - R * 0.1); g.lineTo(x0 + L * 0.04, y + R * 1.1); g.lineTo(x0 + L * 0.01, y + R * 1.1); g.fill();
+  }
+  async function startFly(id) {
+    const o = planes.get(id); if (!o) return;
+    if (ride.id) stopRide(true);
+    Object.assign(fly, { id, info: null, brg: null, view: "behind" });
+    for (const b of $r("fViews").children) b.classList.toggle("on", b.dataset.v === "behind");
+    $r("fly").classList.add("on"); $r("hint").style.opacity = 0; $r("fly").scrollTop = 0;
+    history.replaceState(null, "", "#flight=" + encodeURIComponent(id));
+    requestAnimationFrame(drawPlaneHero); renderFly(); requestAnimationFrame(flyFrame);
+    if (o.call) try { const info = await (await fetch("/api/station?plane=" + encodeURIComponent(o.call))).json(); if (fly.id === id) { fly.info = info; renderFly(); } } catch {}
+  }
+  function stopFly() {
+    if (!fly.id) return; fly.id = null; $r("fly").classList.remove("on"); map.setPadding({ top: 0, right: 0, bottom: 0, left: 0 });
+    history.replaceState(null, "", location.pathname + location.search); drawPlanes();
+  }
+  function renderFly() {
+    const o = planes.get(fly.id); if (!o) return;
+    const i = fly.info || {}, from = i.from, to = i.to;
+    $r("fBadge").textContent = i.iata || o.call || o.reg || o.id;
+    $r("fKind").textContent = [i.airline, o.reg].filter(Boolean).join(" · ") || "Aircraft";
+    $r("fTitle").textContent = from && to ? `${from.city || from.name} to ${to.city || to.name}` : (o.call ? `Flight ${o.call}` : "Unknown flight");
+    $r("fFrom").textContent = from?.iata || ""; $r("fTo").textContent = to?.iata || "";
+    let f = null; const pos = planePos(o, Date.now());
+    if (from && to) { const a = gc([from.lon, from.lat], pos), b = gc(pos, [to.lon, to.lat]); f = Math.max(0, Math.min(1, a / (a + b))); }
+    $r("fProg").style.visibility = $r("fFrom").parentElement.style.visibility = f == null ? "hidden" : "visible";
+    if (f != null) {
+      const prog = $r("fProg");
+      if (!prog.querySelector(".tick")) for (let k = 1; k < 40; k++) { const t = document.createElement("div"); t.className = "tick"; t.style.left = (k / 40 * 100) + "%"; t.style.height = k % 8 ? "8px" : "12px"; t.style.top = k % 8 ? "8px" : "6px"; prog.appendChild(t); }
+      prog.querySelectorAll(".tick").forEach((t, k) => t.classList.toggle("past", (k + 1) / 40 <= f));
+      $r("fDone").style.width = (f * 100) + "%"; $r("fDot").style.left = (f * 100) + "%";
+    }
+    $r("fAlt").textContent = o.alt != null ? `${o.alt.toLocaleString("en")} m` : "–";
+    $r("fSpd").textContent = o.kmh != null ? `${o.kmh} km/h` : "–";
+    $r("fHdg").textContent = o.track != null ? `${o.track}°` : "–";
+    const name = acName(o.type), maker = o.type && MAKER(o.type) ? (AC[o.type]?.startsWith("A220") ? "Airbus" : MAKER(o.type)) : null;
+    $r("fCard").innerHTML = `<h4>${esc(name || "Aircraft type unknown")}</h4>${maker ? `<dl><dt>Maker</dt><dd>${esc(maker)}</dd>${o.type ? `<dt>Type code</dt><dd>${esc(o.type)}</dd>` : ""}</dl>` : ""}`;
+    const move = o.vs == null ? null : o.vs > 1.5 ? `Climbing · ${o.vs} m/s` : o.vs < -1.5 ? `Descending · ${-o.vs} m/s` : "Level flight";
+    const rows = [["Movement", move], ["Flight", [i.iata, o.call].filter(Boolean).join(" · ")], ["Airline", i.airline], ["Registration", o.reg],
+      ["Departure airport", from && `${from.name} (${from.iata})`], ["Arrival airport", to && `${to.name} (${to.iata})`]].filter((r) => r[1]);
+    $r("fRows").innerHTML = rows.map((r) => `<div><span>${r[0]}</span><b>${esc(r[1])}</b></div>`).join("");
+  }
+  function flyPadding() {
+    const el = $r("fly");
+    return innerWidth <= 640 ? { top: 0, left: 0, right: 0, bottom: Math.min(el.offsetHeight, innerHeight * 0.55) } : { top: 0, right: 0, bottom: 0, left: el.offsetWidth + 24 };
+  }
+  function flyFrame() {
+    if (!fly.id) return;
+    const o = planes.get(fly.id);
+    if (!o) { stopFly(); return; }
+    const now = Date.now(), g = planePos(o, now), trk = o.track ?? map.getBearing();
+    const want = fly.view === "side" ? trk - 90 : fly.view === "front" ? trk + 180 : fly.view === "circle" ? (now / 1000 * 6) % 360 : fly.view === "above" ? map.getBearing() : trk;
+    if (fly.brg == null) fly.brg = map.getBearing();
+    let d = ((want - fly.brg + 540) % 360) - 180; fly.brg += d * (fly.view === "circle" ? 1 : 0.06);
+    const pitch = fly.view === "above" ? 0 : fly.view === "side" ? 55 : 62, zoom = Math.min(Math.max(map.getZoom(), 7), 11.3);
+    map.jumpTo({ center: g, bearing: fly.brg, pitch: map.getPitch() + (pitch - map.getPitch()) * 0.08, zoom, padding: flyPadding() });
+    requestAnimationFrame(flyFrame);
+  }
+  $r("flyClose").onclick = $r("flyStop").onclick = stopFly;
+  $r("flyShare").onclick = async () => { try { await navigator.clipboard.writeText(location.href); $r("flyShare").textContent = "✓"; setTimeout(() => ($r("flyShare").textContent = "⤴︎"), 1200); } catch {} };
+  $r("fViews").onclick = (e) => { const v = e.target.dataset?.v; if (!v) return; fly.view = v; for (const b of $r("fViews").children) b.classList.toggle("on", b === e.target); };
+  map.on("dragstart", () => stopFly());
+  setInterval(() => { if (fly.id) renderFly(); }, 1000);
+  map.on("load", () => { const m = /#flight=([^&]+)/.exec(location.hash); if (m) { map.jumpTo({ zoom: 9, pitch: 60 }); const w = setInterval(() => { if (planes.has(m[1])) { clearInterval(w); startFly(m[1]); } }, 500); setTimeout(() => clearInterval(w), 20000); } });
+
+  // tap: the vehicle nearest to the tap on screen (within 36 px) is the one to ride
+  map.on("click", (e) => {
+    const hitPlane = map.getZoom() < 12 && map.queryRenderedFeatures([[e.point.x - 14, e.point.y - 14], [e.point.x + 14, e.point.y + 14]], { layers: ["planes"] })[0];
+    if (hitPlane) return startFly(hitPlane.properties.id);
+    const now = performance.now(); let best = null, bd = 36;
+    for (const s of vehicles.values()) {
+      const [x, y] = current(s, now), p = map.project(localToLngLat(x, y));
+      const d = Math.hypot(p.x - e.point.x, p.y - e.point.y);
+      if (d < bd) { bd = d; best = s; }
+    }
+    if (best) startRide(best.id);
+  });
+  map.on("dragstart", () => { if (ride.id) stopRide(true); });
+
+  function startRide(id) {
+    const s = vehicles.get(id); if (!s) return;
+    if (typeof stopFly === "function") stopFly();
+    ride.id = id; ride.trip = null; ride.cam = null; ride.tripAt = 0; ride.showAll = false; ride.stopsKey = "";
+    const col = PAL[TYPES[s.type]?.[0] ?? 2];
+    $r("ride").style.setProperty("--lc", col);
+    for (const l of ["route-glow", "route-ahead", "route-done"]) map.setPaintProperty(l, "line-color", col);
+    $r("ride").classList.add("on"); $r("ride").classList.remove("hidden"); $r("rideShow").classList.remove("on"); $r("hint").style.opacity = 0;
+    $r("ride").scrollTop = 0; $r("rMsgsBox").hidden = true; $r("rEarlierBox").open = false; $r("rMore").textContent = "Show more";
+    hero.key = ""; requestAnimationFrame(() => drawHero(s)); renderAlerts(s);
+    history.replaceState(null, "", "#follow=" + encodeURIComponent(id));
+    loadTrip(s); renderPanel(); requestAnimationFrame(followFrame);
+  }
+  function stopRide(keepView) {
+    ride.id = null; ride.trip = null; window.rideCut = null;
+    $r("ride").classList.remove("on"); $r("rideShow").classList.remove("on");
+    map.setPadding({ top: 0, right: 0, bottom: 0, left: 0 });
+    map.getSource("route")?.setData({ type: "FeatureCollection", features: [] });
+    history.replaceState(null, "", location.pathname + location.search);
+    if (!keepView) map.easeTo({ pitch: 60, zoom: Math.min(map.getZoom(), 17.5), duration: 800 });
+  }
+  $r("rideClose").onclick = () => stopRide(false);
+  $r("rideStop").onclick = () => stopRide(false);
+  $r("rideShare").onclick = async () => { try { await navigator.clipboard.writeText(location.href); $r("rideShare").textContent = "✓"; setTimeout(() => ($r("rideShare").textContent = "⤴︎"), 1200); } catch {} };
+  // hide the panel and just watch; a small pill brings it back
+  $r("rideHide").onclick = () => {
+    const s = vehicles.get(ride.id); if (!s) return;
+    $r("ride").classList.add("hidden"); $r("rideShow").textContent = `Show panel · ${s.line}`; $r("rideShow").classList.add("on");
+  };
+  $r("rideShow").onclick = () => { $r("ride").classList.remove("hidden"); $r("rideShow").classList.remove("on"); };
+  $r("rMore").onclick = () => { ride.showAll = !ride.showAll; ride.stopsKey = ""; $r("rMore").textContent = ride.showAll ? "Show less" : "Show more"; renderPanel(); };
+  $r("rViews").onclick = (e) => {
+    const b = e.target.closest("[data-v]"); if (!b) return;
+    ride.view = b.dataset.v; ride.cam = null; // jump to the new angle
+    $r("rViews").querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === b));
+  };
+
+  // ---------- the trip: route line, stops with times, where the vehicle is along it ----------
+  async function loadTrip(s) {
+    const seq = ++ride.tripSeq, r = s.raw;
+    try {
+      const q = new URLSearchParams({ type: s.type, line: s.line, lat: r.lat, lon: r.lon, heading: r.heading ?? "", dest: r.dest || "", start: r.start || "" });
+      const j = await (await fetch("/api/vroute?" + q)).json();
+      if (seq !== ride.tripSeq || ride.id !== s.id) return;
+      if (!j.found || !j.path?.length) { ride.trip = { none: true, headsign: r.dest }; renderPanel(); return; }
+      const pts = j.path.map(([lng, lat]) => toLocal(lng, lat)), cum = [0];
+      for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+      const trip = { headsign: j.headsign || r.dest, path: j.path, pts, cum, total: cum[cum.length - 1], stops: [] };
+      for (const st of j.stops) {
+        const [sx, sy] = toLocal(st.lon, st.lat);
+        trip.stops.push({ name: st.name, along: project(trip, sx, sy).along, arr: Date.parse(st.arr || st.dep), dep: Date.parse(st.dep || st.arr) });
+      }
+      ride.trip = trip; ride.tripAt = Date.now();
+      renderPanel();
+    } catch (e) { console.warn("trip", e); }
+  }
+  function project(trip, x, y) { // nearest point on the route polyline
+    let best = { d: Infinity, along: 0 };
+    for (let i = 1; i < trip.pts.length; i++) {
+      const [ax, ay] = trip.pts[i - 1], [bx, by] = trip.pts[i], dx = bx - ax, dy = by - ay, L2 = dx * dx + dy * dy;
+      const t = L2 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / L2)) : 0;
+      const d = Math.hypot(ax + dx * t - x, ay + dy * t - y);
+      if (d < best.d) best = { d, along: trip.cum[i - 1] + Math.sqrt(L2) * t };
+    }
+    return best;
+  }
+  function tripState(s) {
+    const t = ride.trip; if (!t || t.none) return null;
+    const [x, y] = current(s, performance.now()), along = project(t, x, y).along, st = t.stops, now = Date.now();
+    let i = st.findIndex((p, k) => k + 1 < st.length && along >= p.along - 5 && along < st[k + 1].along);
+    if (i < 0) i = along < (st[0]?.along ?? 0) ? -1 : st.length - 1;
+    let sched;
+    if (i < 0) sched = st[0].dep;
+    else if (i >= st.length - 1) sched = st[st.length - 1].arr;
+    else { const a = st[i], b = st[i + 1], f = (along - a.along) / Math.max(1, b.along - a.along); sched = a.dep + (b.arr - a.dep) * Math.max(0, Math.min(1, f)); }
+    const delay = now - sched, next = Math.min(st.length - 1, i + 1);
+    return { along, i, next, delay };
+  }
+
+  function renderPanel() {
+    const s = ride.id && vehicles.get(ride.id); if (!s) return;
+    const k = KIND[s.type] || KIND.bus;
+    drawHero(s); // only redraws when the model changes (e.g. the timetable says articulated after all)
+    $r("rBadge").textContent = s.line;
+    $r("rKind").textContent = `${k.name} · ${k.op}`;
+    const t = ride.trip, ts = t && !t.none ? tripState(s) : null;
+    $r("rDest").textContent = "To " + ((t && t.headsign) || s.raw.dest || "…");
+    // speed: from the feed where it has one, else route distance between GPS fixes over the time between them
+    $r("rSpeed").textContent = s.kmh == null ? "–" : `${Math.round(s.kmh)} km/h`;
+    const c = vehicleCard(s), cardKey = s.id + c.title;
+    if (ride.cardKey !== cardKey) {
+      ride.cardKey = cardKey;
+      $r("rCard").innerHTML = `<h4>${esc(c.title)}</h4><div class="sub">${esc(c.sub)}</div>` +
+        (c.rows.length ? `<dl>${c.rows.map(([a, b]) => `<dt>${esc(a)}</dt><dd>${esc(b)}</dd>`).join("")}</dl>` : "") + `<p>${esc(c.note)}</p>`;
+    }
+    if (!ts) {
+      $r("rNext").textContent = t && t.none ? "Trip details are not available for this vehicle right now." : "Loading the trip…";
+      ["rNextT", "rStatus"].forEach((id) => ($r(id).textContent = "–"));
+      $r("rStops").innerHTML = ""; $r("rPast").innerHTML = ""; $r("rEarlierBox").hidden = true; $r("rMore").hidden = true;
+      $r("rFrom").textContent = ""; $r("rTo").textContent = ""; $r("rDot").style.display = "none"; return;
+    }
+    $r("rDot").style.display = "";
+    const st = t.stops, nx = st[ts.next], d = Math.round(ts.delay / 60000), off = Math.abs(ts.delay) >= 60000;
+    $r("rNext").textContent = `Next stop: ${nx.name}`;
+    $r("rNextT").textContent = hhmm(nx.arr + ts.delay);
+    const stat = $r("rStatus");
+    stat.textContent = !off ? "On time" : d > 0 ? `+${d} min` : `${d} min`;
+    stat.className = !off ? "ok" : d > 0 ? "late" : "early";
+    $r("rFrom").textContent = `${st[0].name} ${hhmm(st[0].dep)}`; $r("rTo").textContent = `${st[st.length - 1].name} ${hhmm(st[st.length - 1].arr)}`;
+    // progress: a tick per stop, the dot where the vehicle is
+    const span = Math.max(1, st[st.length - 1].along - st[0].along), frac = (v) => Math.max(0, Math.min(1, (v - st[0].along) / span)) * 100;
+    const prog = $r("rProg");
+    if (prog.dataset.trip !== String(ride.tripAt)) {
+      prog.dataset.trip = String(ride.tripAt);
+      prog.querySelectorAll(".tick").forEach((e) => e.remove());
+      for (const p of st) { const e = document.createElement("div"); e.className = "tick"; e.style.left = frac(p.along) + "%"; prog.insertBefore(e, $r("rDot")); }
+    }
+    prog.querySelectorAll(".tick").forEach((e, i) => e.classList.toggle("past", i < ts.next));
+    $r("rDot").style.left = frac(ts.along) + "%"; $r("rDone").style.width = frac(ts.along) + "%";
+    // timeline: rebuilt only when the next stop, the delay or "show more" changes
+    const key = `${ride.tripAt}|${ts.next}|${d}|${ride.showAll}`;
+    if (ride.stopsKey !== key) {
+      ride.stopsKey = key;
+      const row = (p, i, cls) => {
+        const sched = i === 0 ? p.dep : p.arr, exp = sched + ts.delay;
+        const note = cls === "past" || !off ? "" : `<small class="${d > 0 ? "late" : "early"}">expected ${hhmm(exp)}</small>`;
+        return `<div class="st ${cls}"><time>${hhmm(sched)}</time><span class="rail"><i></i></span><span class="nm">${esc(p.name)}${note}</span></div>`;
+      };
+      const past = st.slice(0, ts.next), ahead = st.slice(ts.next), shown = ride.showAll ? ahead : ahead.slice(0, 5);
+      $r("rEarlierBox").hidden = !past.length;
+      $r("rEarlier").textContent = `${past.length} earlier stop${past.length === 1 ? "" : "s"}`;
+      $r("rPast").innerHTML = past.map((p, i) => row(p, i, "past")).join("");
+      $r("rStops").innerHTML = shown.map((p, n) => row(p, ts.next + n, n === 0 ? "cur" : "")).join("");
+      $r("rMore").hidden = ahead.length <= 5;
+    }
+    // route line: done part faint, the rest bright
+    const cut = ts.along, done = [], aheadPts = [];
+    for (let i = 0; i < t.pts.length; i++) (t.cum[i] <= cut ? done : aheadPts).push(t.path[i]);
+    const here = localToLngLat(...current(s, performance.now()).slice(0, 2)), at = [here.lng, here.lat];
+    map.getSource("route")?.setData({ type: "FeatureCollection", features: [
+      { type: "Feature", properties: { part: "done" }, geometry: { type: "LineString", coordinates: [...done, at] } },
+      { type: "Feature", properties: { part: "ahead" }, geometry: { type: "LineString", coordinates: [at, ...aheadPts] } },
+    ] });
+    // past the last stop or the data is old: look the trip up again
+    if (ts.next >= st.length - 1 && Date.now() - ride.tripAt > 30000) loadTrip(s);
+  }
+  setInterval(() => { if (ride.id) renderPanel(); }, 1000);
+
+  // ---------- camera ----------
+  // Each view is a camera point and a look-at point around the vehicle, in metres (f = forward, r = right).
+  function shot(view, L, t) {
+    const back = L / 2;
+    switch (view) {
+      case "side":   return { cam: [-3, 30, 8], look: [0, 0, 1.5] };
+      case "front":  return { cam: [back + 26, -4, 8], look: [-4, 0, 1.5] };
+      case "above":  return { cam: [-1, 0, 150], look: [0, 0, 0] };
+      case "circle": { const a = t * 0.22; return { cam: [Math.cos(a) * (back + 26), Math.sin(a) * (back + 26), 14], look: [0, 0, 1.5] }; }
+      case "cab":    return { cam: [back - 0.9, 0, 2.7], look: [back + 70, 0, 1.0] };
+      default:       return { cam: [-(back + 24), 0, 11], look: [12, 0, 1.5] }; // behind
+    }
+  }
+  // keep the vehicle in the part of the screen the panel does not cover
+  function ridePadding() {
+    const el = $r("ride");
+    if (el.classList.contains("hidden")) return { top: 0, right: 0, bottom: 0, left: 0 };
+    return innerWidth <= 640 ? { top: 0, left: 0, right: 0, bottom: Math.min(el.offsetHeight, innerHeight * 0.55) } : { top: 0, right: 0, bottom: 0, left: el.offsetWidth + 24 };
+  }
+  function followFrame(ts) {
+    if (!ride.id) return;
+    const s = vehicles.get(ride.id);
+    if (!s) { stopRide(false); return; }
+    const now = performance.now(), [x, y, h] = current(s, now);
+    const f = [Math.sin(h), Math.cos(h)], r = [Math.cos(h), -Math.sin(h)];
+    const sh = shot(ride.view, vehLen(s), now / 1000);
+    const w = (p) => [x + f[0] * p[0] + r[0] * p[1], y + f[1] * p[0] + r[1] * p[1], p[2]];
+    const want = { cam: w(sh.cam), look: w(sh.look) };
+    // ease towards the wanted shot so GPS corrections and turns don't jerk the view
+    const dt = Math.min(0.1, (now - (ride.last || now)) / 1000); ride.last = now;
+    if (!ride.cam) ride.cam = want;
+    else { const k = 1 - Math.exp(-dt * (ride.view === "cab" ? 6 : 3.5)); for (const key of ["cam", "look"]) for (let i = 0; i < 3; i++) ride.cam[key][i] += (want[key][i] - ride.cam[key][i]) * k; }
+    const camLL = localToLngLat(ride.cam.cam[0], ride.cam.cam[1]), lookLL = localToLngLat(ride.cam.look[0], ride.cam.look[1]);
+    // see-through tube from the camera to the vehicle: trees and buildings in between are cut away
+    window.rideCut = ride.view === "cab" ? null : { r: Math.max(7, vehLen(s) * 0.45), a: ride.cam.cam.slice(), b: [x, y, 1.8] };
+    try { map.jumpTo({ ...map.calculateCameraOptionsFromTo(camLL, ride.cam.cam[2], lookLL, ride.cam.look[2]), padding: ridePadding() }); } catch (e) { console.warn("camera", e); }
+    requestAnimationFrame(followFrame);
+  }
+
+  // a shared link (#follow=<id>) starts riding once that vehicle is on the map
+  (function followFromLink() {
+    const m = location.hash.match(/^#follow=(.+)$/); if (!m) return;
+    const id = decodeURIComponent(m[1]);
+    const wait = setInterval(() => { if (vehicles.has(id)) { clearInterval(wait); startRide(id); } }, 500);
+    setTimeout(() => clearInterval(wait), 20000);
+  })();
+  setTimeout(() => { $r("hint").style.opacity = 0; }, 9000);
+</script>
+</body>
+</html>

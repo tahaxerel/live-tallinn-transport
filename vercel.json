@@ -43,5 +43,10 @@
       "destination": "https://eestitransport.app/:path*",
       "permanent": true
     }
-  ]
+  ],
+  "git": {
+    "deploymentEnabled": {
+      "3d-prototype": false
+    }
+  }
 }

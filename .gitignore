@@ -2,3 +2,6 @@ node_modules/
 .DS_Store
 .vercel
 .claude/
+
+# 3D building tiles are generated from Maa- ja Ruumiamet data (scripts/3d/build-tiles.mjs), not committed
+public/3d/data/
